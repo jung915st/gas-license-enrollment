@@ -20,7 +20,7 @@ echo "== 3/3 clasp"
 export CLASP_WORKDIR="$PWD"
 "$CLASP" show-file-status
 if [ "${1:-}" = "--push" ]; then
-  "$CLASP" push
+  "$CLASP" push --force   # non-interactive: clasp otherwise skips when appsscript.json changed
   echo "pushed $(git log -1 --format='%h %s')"
 else
   echo "dry run only - run with --push to upload"
