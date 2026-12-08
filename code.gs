@@ -181,7 +181,7 @@ function onFormSubmit(e) {
 
     // 登記已寫入試算表；回條寄送失敗只通知管理者，不視為登記失敗
     const isTablet = sub.kind === KIND.TABLET;
-    const outcomes = isTablet ? [] : buildOutcomes_(result.rows, sub, result.added);
+    const outcomes = isTablet ? [] : buildOutcomes_(result.rows, sub, result.added, result.otherAccount);
     let receiptProblem = isEmail_(sub.email) ? '' : 'Google 帳號格式有誤';
     if (!receiptProblem) {
       try {
@@ -232,7 +232,7 @@ function processSubmission_(ss, sub, softwareList) {
     rows = readRegistrations_(sheet);
   }
   applyRanks_(sheet, rows, softwareList);
-  return { rows: rows, added: split.toAdd, duplicates: split.duplicates, canceled: [] };
+  return { rows: rows, added: split.toAdd, duplicates: split.duplicates, otherAccount: split.otherAccount, canceled: [] };
 }
 
 /** 重新排序並寫回狀態與順位；rows 內的 status / rank 也會同步更新。 */
@@ -571,18 +571,35 @@ function registrationNote_(sub, software) {
  */
 function splitSelections_(rows, sub) {
   const email = normalize_(sub.email);
+  const name = normalize_(sub.name);
   const subTime = timeValue_(sub.time);
   const toAdd = [];
   const duplicates = [];
+  const otherAccount = [];
   sub.selections.forEach(function (software) {
     const exists = rows.some(function (row) {
       if (row.software !== software || normalize_(row.email) !== email) return false;
       if (row.status !== STATUS.CANCEL) return true;
       return timeValue_(row.time) >= subTime;
     });
-    (exists ? duplicates : toAdd).push(software);
+    if (exists) {
+      duplicates.push(software);
+      return;
+    }
+    // TeacherSay 每人一份：同名的人已用另一個帳號登記 (未取消) 就不再登記
+    if (software === REQUIRED_SOFTWARE && name) {
+      const other = rows.filter(function (row) {
+        return row.software === software && row.status !== STATUS.CANCEL &&
+          normalize_(row.name) === name && normalize_(row.email) !== email;
+      })[0];
+      if (other) {
+        otherAccount.push({ software: software, email: other.email });
+        return;
+      }
+    }
+    toAdd.push(software);
   });
-  return { toAdd: toAdd, duplicates: duplicates };
+  return { toAdd: toAdd, duplicates: duplicates, otherAccount: otherAccount };
 }
 
 /** 在備註後面加一段文字；已經有同樣的文字就不重複加 (補登重跑時)。 */
@@ -724,9 +741,11 @@ function buildRemainingText_(stats, updatedAt, exclude) {
 }
 
 /** 整理申請人本次勾選的每套軟體的結果，供回條與管理者通知使用。 */
-function buildOutcomes_(rows, sub, added) {
+function buildOutcomes_(rows, sub, added, otherAccount) {
   const email = normalize_(sub.email);
   return sub.selections.map(function (software) {
+    const other = (otherAccount || []).filter(function (item) { return item.software === software; })[0];
+    if (other) return { software: software, status: '', rank: '', isNew: false, otherEmail: other.email };
     const row = rows.filter(function (r) {
       return r.software === software && normalize_(r.email) === email && r.status !== STATUS.CANCEL;
     })[0];
@@ -740,6 +759,7 @@ function buildOutcomes_(rows, sub, added) {
 }
 
 function describeOutcome_(outcome) {
+  if (outcome.otherEmail) return '您已用另一個 Google 帳號（' + outcome.otherEmail + '）登記，每人一份，不重複登記';
   let text;
   if (outcome.status === STATUS.OK) {
     text = '正取（第 ' + outcome.rank + ' 位）';

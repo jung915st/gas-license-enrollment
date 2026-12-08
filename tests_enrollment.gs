@@ -210,7 +210,17 @@ function runEnrollmentTests() {
   existing[1].status = STATUS.CANCEL;
   check('同一 Email 同一軟體不重複 (忽略大小寫)',
     splitSelections_(existing, { email: 'dup@x.tw', time: at(9), selections: ['Kahoot 教師版', 'Padlet 學校版'] }),
-    { toAdd: ['Padlet 學校版'], duplicates: ['Kahoot 教師版'] });
+    { toAdd: ['Padlet 學校版'], duplicates: ['Kahoot 教師版'], otherAccount: [] });
+  const tsRows = [reg(1, 'a@x.tw', '一年級', 'TeacherSay 專業版', { name: '王 小明' }), reg(2, 'gone@x.tw', '一年級', 'TeacherSay 專業版', { name: '李四', status: STATUS.CANCEL })];
+  check('TeacherSay 每人一份：同名換帳號不再登記，其他軟體照登',
+    splitSelections_(tsRows, { name: '王小明', email: 'b@x.tw', time: at(9), selections: ['TeacherSay 專業版', 'Padlet 學校版'] }),
+    { toAdd: ['Padlet 學校版'], duplicates: [], otherAccount: [{ software: 'TeacherSay 專業版', email: 'a@x.tw' }] });
+  check('TeacherSay：先前那筆已取消就可再登記',
+    splitSelections_(tsRows, { name: '李四', email: 'new@x.tw', time: at(9), selections: ['TeacherSay 專業版'] }).toAdd, ['TeacherSay 專業版']);
+  check('TeacherSay：不同名字照常登記',
+    splitSelections_(tsRows, { name: '王大明', email: 'c@x.tw', time: at(9), selections: ['TeacherSay 專業版'] }).toAdd, ['TeacherSay 專業版']);
+  check('回條：TeacherSay 已用另一個帳號登記',
+    describeOutcome_({ software: 'TeacherSay 專業版', otherEmail: 'a@x.tw' }), '您已用另一個 Google 帳號（a@x.tw）登記，每人一份，不重複登記');
   check('取消後重新送出可再登記',
     splitSelections_(existing, { email: 'gone@x.tw', time: at(9), selections: ['Kahoot 教師版'] }).toAdd, ['Kahoot 教師版']);
   check('補登不會救回已取消的同一筆回應',
