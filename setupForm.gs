@@ -28,10 +28,10 @@
 const FORM_TITLE = '教學軟體授權申請表';
 const TEACHERSAY_NOTICE = '本次軟體使用申請需協助提交使用成果，同時配合取得並使用TeacherSay。';
 const FORM_DESCRIPTION =
-  '每次填表最多申請 2 項軟體：已預設申請 TeacherSay 專業版，只能再選填 1 項（也可以不選）。\n' +
+  '每次填表申請 TeacherSay 專業版（已預設）與另 1 項軟體（也可以不選）；要申請多項軟體，請分次填寫。\n' +
   TEACHERSAY_NOTICE + '\n' +
   '系統依登記先後排序，名額內為正取，額滿後登記為備取。\n' +
-  RESUBMIT_RULE_TEXT + '\n' +
+  APPLY_AGAIN_TEXT + '\n' +
   '登記不代表已取得授權：資訊組審核後，會寄信到您填寫的 Google 帳號，通知授權序號或開通方式。\n' +
   'Google AI Pro 教育版限' + LIMIT_PER_GROUP_TEXT + '可申請（算在另選的 1 項內），並須填寫學校帳號（@' + SCHOOL_DOMAIN + '）；' +
   '行政人員的 Google AI Pro 由資訊組另行分配。\n' +

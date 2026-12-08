@@ -415,9 +415,9 @@ ok('setupForm creates a NEW form: TeacherSay gate, role branches, one-pick dropd
   assert.strictEqual(oldSheet.getLastRow(), 2);
 
   assert.deepStrictEqual(titlesOf(form), FORM_LAYOUT);
-  assert.ok(form.description.includes('每次填表最多申請 2 項軟體：已預設申請 TeacherSay 專業版，只能再選填 1 項'));
+  assert.ok(form.description.includes('每次填表申請 TeacherSay 專業版（已預設）與另 1 項軟體（也可以不選）；要申請多項軟體，請分次填寫。'));
   assert.ok(form.description.includes('本次軟體使用申請需協助提交使用成果，同時配合取得並使用TeacherSay。'));
-  assert.ok(form.description.includes('要更改申請的軟體，請用同一個 Google 帳號重新填寫，以最後一次為準'), form.description);
+  assert.ok(form.description.includes('要申請其他軟體，請用同一個 Google 帳號再填一次表單') && !form.description.includes('以最後一次為準，先前'), form.description);
   assertJumps(form);
   assert.deepStrictEqual(item(form, Q.office).choices, ['教務處', '學務處', '總務處', '輔導室', '幼兒園']);
   assert.ok(pageOf(form, '【行政】').help.includes('由資訊組另行分配'));
@@ -430,7 +430,7 @@ ok('setupForm creates a NEW form: TeacherSay gate, role branches, one-pick dropd
   assert.deepStrictEqual([pick.type, pick.required, pick.choices], ['LIST', true, OTHERS.concat([AI, NONE])]);
   const pickOffice = item(form, Q.pickOffice);
   assert.deepStrictEqual([pickOffice.type, pickOffice.required, pickOffice.choices], ['LIST', true, OTHERS.concat([NONE])]);
-  assert.ok(pick.help.includes('除 TeacherSay 外只能再選一項'));
+  assert.ok(pick.help.includes('每次填表除 TeacherSay 外再選一項') && pick.help.includes('要申請其他軟體請再填一次表單'), pick.help);
   assert.ok(pick.help.includes('・HiTeach 專業版：剩餘 15／15') && pick.help.includes('・Google AI Pro 教育版：剩餘 7／7'), pick.help);
   assert.ok(!pick.help.includes('TeacherSay 專業版：'), 'TeacherSay is not in the dropdown, so not in its seat list');
   assert.ok(pickOffice.help.includes('・HiTeach 專業版：剩餘 15／15') && !pickOffice.help.includes('Google AI Pro 教育版：'));
@@ -546,7 +546,7 @@ ok('upgrade a v3.1 form in place: same form and tab, new questions slotted in, o
   // the pre-upgrade response was registered by the trigger; a new one goes through the new questions
   let rows = regRows(S.E);
   assert.deepStrictEqual(rows.map((r) => r[4]), ['Kahoot 教師版', AI]);
-  assert.ok(rows[1][10].includes('此帳號另登記了：Kahoot 教師版'), 'a v3.1 response with two programs is flagged');
+  assert.strictEqual(rows[1][10], '', 'a v3.1 response with two programs registers both, without a warning');
   submitTo(S.E, tab, answersOf({ name: '新', email: 'n@gmail.com', role: '行政', detail: '幼兒園' }, 'Wordwall 專業版'), t(1));
   // a v3.1 response from 行政 that ticked AI Pro in the old checkbox is still refused
   submitTo(S.E, tab, { [Q.name]: '舊行政', [Q.email]: 'o@gmail.com', [Q.role]: '行政', [Q.office]: '教務處',
@@ -587,8 +587,7 @@ ok('upgrade the live v3.2 form in place: checkbox and yes/no question removed, d
     [Q.role]: '學年', [Q.grade]: '二年級', [Q.aiPro]: '是', [Q.workspace]: 'v32' + SCHOOL }, t(0));
   let rows = regRows(S.E);
   assert.deepStrictEqual(rows.map((r) => [r[4], r[5]]), [[TS, '正取'], ['Kahoot 教師版', '正取'], ['HiTeach 專業版', '正取'], [AI, '正取']]);
-  assert.strictEqual(rows[2][10], '此帳號另登記了：Kahoot 教師版（每人除 TeacherSay 外限一項，請確認）');
-  assert.strictEqual(rows[3][10], '此帳號另登記了：Kahoot 教師版、HiTeach 專業版（每人除 TeacherSay 外限一項，請確認）');
+  assert.deepStrictEqual([rows[2][10], rows[3][10]], ['', ''], 'several programs in one old response: all registered, no warning');
 
   S.E.call('setupForm()');
   assert.strictEqual(S.E.createdForms.length, 0, 'no new form');
@@ -665,7 +664,7 @@ ok('registration: TeacherSay + one program, ranks, waitlist, AI Pro rules, CC, r
   const receipts = E.mails.filter((m) => m.subject === '【已登記】教學軟體授權申請');
   assert.strictEqual(receipts.length, 14);
   assert.ok(receipts.every((m) => m.htmlBody.includes('<b>TeacherSay 專業版</b>')));
-  assert.ok(receipts.every((m) => m.htmlBody.includes('請用同一個 Google 帳號重新填寫，以最後一次為準')), 'every receipt explains how to change');
+  assert.ok(receipts.every((m) => m.htmlBody.includes('請用同一個 Google 帳號再填一次表單')), 'every receipt explains how to apply for more');
   assert.deepStrictEqual([receipts[0].to, receipts[0].cc], ['t1@gmail.com', undefined]);
   assert.deepStrictEqual([receipts[5].to, receipts[5].cc], ['t6@gmail.com', 't6' + SCHOOL]);
   assert.ok(receipts[6].htmlBody.includes('備取（備取第 1 位）') && receipts[6].cc === 't7' + SCHOOL);
@@ -688,96 +687,55 @@ ok('registration: TeacherSay + one program, ranks, waitlist, AI Pro rules, CC, r
   assert.deepStrictEqual(stats.find((r) => r[0] === TS).slice(1, 8), ['不限', 14, 14, 0, 0, 0, '不限']);
 });
 
-ok('resubmitting: the latest form counts — dropped programs cancelled, approved ones flagged, issued ones kept, backfill replays the same', () => {
-  const { E, form, sheet, send } = readyEnv();
+ok('applying again: each submission adds its program; nothing earlier is cancelled; same program counts once', () => {
+  const { E, sheet, send } = readyEnv();
   const regSheet = E.ss.getSheetByName('申請登記');
-  for (let i = 1; i <= 6; i++) send(i, teacher(i, '一年級'), 'Kahoot 教師版'); // t6 is 備取 1
-  assert.deepStrictEqual(rowOf(regRows(E), 't6@gmail.com', 'Kahoot 教師版').slice(5, 7), ['備取', 1]);
+  for (let i = 1; i <= 5; i++) send(i, teacher(i, '一年級'), 'Kahoot 教師版'); // Kahoot full (5)
   const rowNo = (email, sw) => regRows(E).findIndex((r) => r[2] === email && r[4] === sw) + 2;
-  regSheet.getRange(rowNo('t3@gmail.com', 'Kahoot 教師版'), 8).setValue(true);     // approved, not issued yet
-  regSheet.getRange(rowNo('t4@gmail.com', 'Kahoot 教師版'), 6).setValue('已發放'); // already issued
+  regSheet.getRange(rowNo('t3@gmail.com', 'Kahoot 教師版'), 8).setValue(true);     // approved
+  regSheet.getRange(rowNo('t4@gmail.com', 'Kahoot 教師版'), 6).setValue('已發放'); // issued
   const before = E.mails.length;
 
-  send(7, teacher(1, '一年級', { email: 'T1@gmail.com' }), 'Padlet 學校版'); // switches program (address case differs)
-  send(8, teacher(2, '一年級'), '');                                         // withdraws: TeacherSay only
-  send(9, teacher(3, '一年級'), 'Wordwall 專業版');                          // approved Kahoot is not touched
-  send(10, teacher(4, '一年級'), '');                                        // issued Kahoot is not touched
-  send(11, teacher(5, '一年級'), 'Kahoot 教師版');                           // same choice again: nothing changes
+  send(6, teacher(1, '一年級', { email: 'T1@gmail.com' }), 'Padlet 學校版');  // a second program (address case differs)
+  send(7, teacher(1, '一年級'), 'Wordwall 專業版');                          // and a third
+  send(8, teacher(2, '一年級'), '');                                         // TeacherSay only: keeps Kahoot
+  send(9, teacher(3, '一年級'), 'HiTeach 專業版');                           // approved Kahoot untouched
+  send(10, teacher(5, '一年級'), 'Kahoot 教師版');                           // same program again: counted once
+  send(11, teacher(6, '一年級'), 'Kahoot 教師版');                           // a newcomer still waits: no seat was freed
 
-  let rows = regRows(E);
-  const of = (email, sw) => rowOf(rows, email, sw);
-  assert.deepStrictEqual(of('t1@gmail.com', 'Kahoot 教師版').slice(5, 7), ['取消', '']);
-  assert.ok(of('t1@gmail.com', 'Kahoot 教師版')[10].includes('重新填寫，未再選此項，已自動取消'));
-  assert.deepStrictEqual([of('t1@gmail.com', 'Padlet 學校版')[5], of('t1@gmail.com', 'Padlet 學校版')[10]], ['正取', ''],
-    'no second-program note once the old program is cancelled');
-  assert.deepStrictEqual(of('t2@gmail.com', 'Kahoot 教師版')[5], '取消');
-  assert.deepStrictEqual(of('t3@gmail.com', 'Kahoot 教師版').slice(5, 8), ['正取', 1, true]);
-  assert.ok(of('t3@gmail.com', 'Kahoot 教師版')[10].includes('重新填寫時未選此項（已核准未發放），請確認是否保留'));
-  assert.strictEqual(of('t3@gmail.com', 'Wordwall 專業版')[10], '此帳號另登記了：Kahoot 教師版（每人除 TeacherSay 外限一項，請確認）');
-  assert.deepStrictEqual([of('t4@gmail.com', 'Kahoot 教師版')[5], of('t4@gmail.com', 'Kahoot 教師版')[10]], ['已發放', '']);
-  assert.deepStrictEqual([of('t5@gmail.com', 'Kahoot 教師版').slice(5, 7), of('t5@gmail.com', 'Kahoot 教師版')[10]], [['正取', 2], '']);
-  assert.deepStrictEqual(of('t6@gmail.com', 'Kahoot 教師版').slice(5, 7), ['正取', 3], 'the waitlist moves up');
-  assert.ok(rows.filter((r) => r[4] === TS).every((r) => r[5] === '正取'), 'TeacherSay is never cancelled');
-  assert.strictEqual(rows.filter((r) => r[4] === TS).length, 6, 'no second TeacherSay row');
+  const rows = regRows(E);
+  const mine = (email) => Object.fromEntries(rows.filter((r) => r[2].toLowerCase() === email).map((r) => [r[4], r[5]]));
+  assert.deepStrictEqual(mine('t1@gmail.com'), { [TS]: '正取', 'Kahoot 教師版': '正取', 'Padlet 學校版': '正取', 'Wordwall 專業版': '正取' });
+  assert.deepStrictEqual(mine('t2@gmail.com'), { [TS]: '正取', 'Kahoot 教師版': '正取' });
+  assert.deepStrictEqual(mine('t3@gmail.com'), { [TS]: '正取', 'Kahoot 教師版': '正取', 'HiTeach 專業版': '正取' });
+  assert.deepStrictEqual(mine('t4@gmail.com'), { [TS]: '正取', 'Kahoot 教師版': '已發放' });
+  assert.strictEqual(rows.filter((r) => r[2] === 't5@gmail.com' && r[4] === 'Kahoot 教師版').length, 1, 'same program counted once');
+  assert.deepStrictEqual(rowOf(rows, 't6@gmail.com', 'Kahoot 教師版').slice(5, 7), ['備取', 1]);
+  assert.ok(rows.every((r) => r[5] !== '取消'), 'nothing is cancelled');
+  assert.ok(rows.every((r) => !String(r[10]).includes('限一項') && !String(r[10]).includes('已自動取消')), 'no one-program warning, no cancel note');
+  assert.strictEqual(rows.filter((r) => r[4] === TS).length, 6, 'one TeacherSay row per person');
 
   const receipts = E.mails.slice(before).filter((m) => m.subject === '【已登記】教學軟體授權申請');
-  assert.strictEqual(receipts.length, 5);
-  assert.ok(receipts[0].htmlBody.includes('<b>已取消</b>：Kahoot 教師版') && receipts[0].htmlBody.includes('<b>Padlet 學校版</b>：正取'));
-  assert.ok(receipts[1].htmlBody.includes('<b>已取消</b>：Kahoot 教師版'));
-  assert.ok(receipts[2].htmlBody.includes('資訊組會再與您確認是否保留：Kahoot 教師版') && !receipts[2].htmlBody.includes('已取消'));
-  assert.ok(!receipts[3].htmlBody.includes('已取消') && !receipts[3].htmlBody.includes('確認是否保留'));
-  assert.ok(receipts[4].htmlBody.includes('您先前已登記過') && !receipts[4].htmlBody.includes('已取消'));
-  assert.ok(item(form, Q.pick).help.includes('・Kahoot 教師版：剩餘 1／5'), item(form, Q.pick).help);
+  assert.strictEqual(receipts.length, 6);
+  assert.ok(receipts.every((m) => !m.htmlBody.includes('已取消') && m.htmlBody.includes('請用同一個 Google 帳號再填一次表單')));
+  assert.ok(receipts[0].htmlBody.includes('<b>Padlet 學校版</b>：正取') && receipts[4].htmlBody.includes('您先前已登記過'));
 
-  // a v3.2 response with four programs ticked, then the same person refills with one
-  submitTo(E, sheet, {
-    [Q.name]: '盧', [Q.email]: 'lu@gmail.com', [Q.role]: '科任', [Q.subject]: '英語', [Q.teacherSay]: TS,
-    [Q.software]: 'Wayground (Quizizz), Padlet 學校版, Wordwall 專業版, HiTeach 專業版', [Q.aiPro]: '是', [Q.workspace]: 'lu' + SCHOOL,
-  }, t(20));
-  const lu = () => Object.fromEntries(regRows(E).filter((r) => r[2] === 'lu@gmail.com').map((r) => [r[4], r[5]]));
-  assert.strictEqual(Object.keys(lu()).length, 6);
-  assert.ok(rowOf(regRows(E), 'lu@gmail.com', 'Wordwall 專業版')[10].startsWith('此帳號另登記了'));
-  send(21, { name: '盧', email: 'lu@gmail.com', role: '科任', detail: '英語' }, 'Wordwall 專業版');
-  assert.deepStrictEqual(lu(), {
-    [TS]: '正取', 'Wayground (Quizizz)': '取消', 'Padlet 學校版': '取消', 'Wordwall 專業版': '正取', 'HiTeach 專業版': '取消', [AI]: '取消',
-  });
-  assert.strictEqual(rowOf(regRows(E), 'lu@gmail.com', 'Wordwall 專業版')[10], '', 'the stale second-program note is cleared');
-  const luReceipt = E.mails.filter((m) => m.to === 'lu@gmail.com').pop().htmlBody;
-  assert.ok(luReceipt.includes('<b>已取消</b>：') && ['Wayground (Quizizz)', 'Padlet 學校版', 'HiTeach 專業版', AI].every((x) => luReceipt.includes(x)));
-
-  // backfill replays every response in order and lands on the same sheet, sending nothing
+  // backfill replays every response and lands on the same sheet, sending nothing
   const snapshot = JSON.stringify(regRows(E));
   const mails = E.mails.length;
   E.call('menuBackfill()');
   assert.strictEqual(JSON.stringify(regRows(E)), snapshot);
   assert.strictEqual(E.mails.length, mails);
-  assert.ok(E.alerts[E.alerts.length - 1].includes('新增 0 筆登記') && !E.alerts[E.alerts.length - 1].includes('取消'));
-});
-
-ok('a refill that came in before this version is applied by backfill', () => {
-  const { E, sheet } = readyEnv();
-  const a1 = answersOf(teacher(1, '一年級'), 'Kahoot 教師版');
-  const a2 = answersOf(teacher(1, '一年級'), 'HiTeach 專業版');
-  // both responses are on the tab but neither was registered (e.g. the trigger failed)
-  [[a1, t(1)], [a2, t(5)]].forEach(([a, when]) => {
-    Object.keys(a).forEach((key) => {
-      const cur = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-      if (cur.indexOf(key) < 0) sheet.set(1, cur.length + 1, key);
-    });
-    const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-    sheet.appendRow(headers.map((h) => (h === '時間戳記' ? when : (a[h] === undefined ? '' : a[h]))));
-  });
-  E.call('menuBackfill()');
-  const rows = regRows(E);
-  assert.deepStrictEqual(rows.map((r) => [r[4], r[5]]), [[TS, '正取'], ['Kahoot 教師版', '取消'], ['HiTeach 專業版', '正取']]);
-  assert.ok(E.alerts[E.alerts.length - 1].includes('新增 3 筆登記；依重新填寫（以最後一次為準）取消 1 筆舊登記'), E.alerts[E.alerts.length - 1]);
+  assert.ok(E.alerts[E.alerts.length - 1].includes('新增 0 筆登記') && !E.alerts[E.alerts.length - 1].includes('取代'));
 });
 
 ok('resending receipts: same format from the current registrations, CC the school account, confirm first', () => {
   const { E, send } = readyEnv();
   send(1, teacher(1, '一年級', { workspace: 't1' + SCHOOL }), AI);
   send(2, { name: '科任2', email: 't2@gmail.com', role: '科任', detail: '英語' }, 'Kahoot 教師版');
-  send(3, { name: '科任2', email: 't2@gmail.com', role: '科任', detail: '英語' }, ''); // withdrew Kahoot
+  // the admin cancels t2's Kahoot (status 取消)
+  const regSheet = E.ss.getSheetByName('申請登記');
+  regSheet.getRange(regRows(E).findIndex((r) => r[2] === 't2@gmail.com' && r[4] === 'Kahoot 教師版') + 2, 6).setValue('取消');
   let n = E.mails.length;
 
   E.call('menuResendReceipts()', { __prompt: { button: 'CANCEL', text: 't1@gmail.com' } });
@@ -796,7 +754,7 @@ ok('resending receipts: same format from the current registrations, CC the schoo
   assert.deepStrictEqual(sent.map((m) => [m.to, m.cc, m.subject]),
     [['t1@gmail.com', 't1' + SCHOOL, '【已登記】教學軟體授權申請'], ['t2@gmail.com', undefined, '【已登記】教學軟體授權申請']]);
   assert.ok(sent[0].htmlBody.includes('此為補寄的登記回條') && sent[0].htmlBody.includes('<b>' + AI + '</b>：正取（第 1 位）'));
-  assert.ok(sent[0].htmlBody.includes('請用同一個 Google 帳號重新填寫，以最後一次為準'));
+  assert.ok(sent[0].htmlBody.includes('請用同一個 Google 帳號再填一次表單'));
   assert.ok(!sent[1].htmlBody.includes('Kahoot') && sent[1].htmlBody.includes('<b>TeacherSay 專業版</b>：正取'), 'cancelled rows are left out');
   assert.ok(!sent.some((m) => m.htmlBody.includes('您先前已登記過')));
   assert.ok(E.alerts[E.alerts.length - 1].includes('已補寄 2 封回條：老師1、科任2'), E.alerts[E.alerts.length - 1]);
@@ -864,11 +822,11 @@ ok('tablet borrowing: own branch, cart + count, 已登記 with no seats, indepen
   mail = E.mails[E.mails.length - 1];
   assert.ok(mail.htmlBody.includes('平板車 B，10 台') && mail.htmlBody.includes('原本的登記（平板車 A，28 台）<b>已取消</b>'));
 
-  // a later software refill does not cancel the tablet registration
+  // a later software application adds to the earlier one and leaves the tablet registration alone
   send(5, { name: '盧老師', email: 'lu@gmail.com', role: '科任', detail: '英語' }, 'Kahoot 教師版');
   rows = regRows14(E);
   assert.strictEqual(rows.find((r) => r[4] === '平板借用' && r[5] === '已登記')[12], '平板車 B');
-  assert.strictEqual(rows.find((r) => r[4] === 'Padlet 學校版')[5], '取消');
+  assert.deepStrictEqual(['Padlet 學校版', 'Kahoot 教師版'].map((sw) => rows.find((r) => r[4] === sw)[5]), ['正取', '正取']);
 
   // more than the cart holds: counted as the whole cart, with a note
   submitTo(E, sheet, tabletAnswers({ name: '張老師', email: 'chang@gmail.com', unit: '教務處' }, '平板車 C（28 台）', PARTIAL, 40), t(6));

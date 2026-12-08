@@ -1,5 +1,5 @@
 // 教學軟體授權登記與分配系統
-// 版本 v3.5
+// 版本 v3.6
 // 更新：表單送出改為「登記」，依登記先後排定正取／備取，不再自動發放序號。
 //       管理者在「申請登記」分頁勾選核准後，再由 allocate.gs 從「序號列表」發放並寄信通知。
 // v3.1：改用 setupForm() 建立的新表單 (舊表單的回應一律忽略，避免重複紀錄)；
@@ -16,6 +16,9 @@
 //       不需 TeacherSay、沒有名額與核准，狀態為「已登記」；成果填報系統用它檢查平板借用的填報帳號。
 //       兩種登記互不取消；平板借用重新填寫也以最後一次為準。
 //       平板車與台數由「平板車清單」分頁管理 (成果填報系統也讀同一個分頁)，改了不必重新發布程式。
+// v3.6：取消 v3.4 的「以最後一次為準」：同一帳號可以分次填表申請不同的軟體 (每次 TeacherSay＋另一項)，
+//       再次送出只會新增，不會取消先前的登記；同一項軟體重複填寫只算一次。也不再加註「每人限一項」的提醒。
+//       要取消已登記的軟體由管理者處理 (狀態改為「取消」)。平板借用維持一人一筆、以最後一次為準。
 //
 // 檔案分工：
 //   code.gs             設定、表單送出登記、正取／備取排序、統計
@@ -120,9 +123,9 @@ const SCHOOL_SIGNATURE = '臺中市北區立人國民小學 資訊組 敬上';
 // 平板借用重新填寫的規則 (表單與回條共用)
 const TABLET_RESUBMIT_TEXT = '要更改借用的平板車或數量，請用同一個 Google 帳號重新填寫，以最後一次為準。';
 
-// 重新填表的規則 (表單說明與登記回條共用)
-const RESUBMIT_RULE_TEXT = '要更改申請的軟體，請用同一個 Google 帳號重新填寫，以最後一次為準：' +
-  '先前登記、這次沒選的軟體會自動取消，仍選的軟體保留原本的登記順序。';
+// 分次申請的規則 (表單說明與登記回條共用)
+const APPLY_AGAIN_TEXT = '要申請其他軟體，請用同一個 Google 帳號再填一次表單，每次另選一項；' +
+  '已登記的軟體不會被取消，同一項軟體重複填寫只算一次。要取消已登記的軟體，請洽資訊組。';
 
 // =====================================================================
 // 表單送出：登記
@@ -208,58 +211,20 @@ function onFormSubmit(e) {
 
 /**
  * 將一筆申請寫入「申請登記」並重新排定正取／備取。
- * 同一帳號重新填表以最後一次為準：先前登記、這次沒選的軟體會取消 (見 planReplacement_)。
- * @returns {{rows: Object[], added: string[], duplicates: string[], canceled: string[], flagged: string[]}}
+ * 同一帳號可以分次申請不同的軟體：只新增這次選的、尚未登記的軟體，不取消先前的登記。
+ * @returns {{rows: Object[], added: string[], duplicates: string[], canceled: string[]}}
  */
 function processSubmission_(ss, sub, softwareList) {
   const sheet = getRegSheet_(ss);
   let rows = readRegistrations_(sheet);
   if (sub.kind === KIND.TABLET) return processTablet_(sheet, rows, sub);
   const split = splitSelections_(rows, sub);
-  const replaced = applyReplacement_(sheet, rows, sub);
   if (split.toAdd.length > 0) {
-    appendRegistrations_(sheet, sub, split.toAdd, otherSoftwareNotes_(rows, sub, split.toAdd));
+    appendRegistrations_(sheet, sub, split.toAdd);
     rows = readRegistrations_(sheet);
   }
   applyRanks_(sheet, rows, softwareList);
-  return {
-    rows: rows, added: split.toAdd, duplicates: split.duplicates,
-    canceled: replaced.canceled, flagged: replaced.flagged
-  };
-}
-
-/**
- * 依 planReplacement_ 取消這次沒再選的舊登記 (或在已核准的列加註)，寫回試算表；rows 內的物件同步更新。
- * 有取消時，這個帳號剩下的登記若已不超過一項，順便清掉過時的「此帳號另登記了」提醒。
- * @returns {{canceled: string[], flagged: string[]}}
- */
-function applyReplacement_(sheet, rows, sub) {
-  const plan = planReplacement_(rows, sub);
-  const result = { canceled: [], flagged: [] };
-  if (plan.cancel.length === 0 && plan.flag.length === 0) return result;
-
-  const notes = resubmitNotes_(Utilities.formatDate(new Date(timeValue_(sub.time)), 'Asia/Taipei', 'MM/dd HH:mm'));
-  plan.cancel.forEach(function (row) {
-    row.status = STATUS.CANCEL;
-    row.rank = '';
-    row.note = appendNote_(row.note, notes.cancel);
-    sheet.getRange(row.rowIndex, COL.STATUS, 1, 2).setValues([[STATUS.CANCEL, '']]);
-    sheet.getRange(row.rowIndex, COL.NOTE).setValue(row.note);
-    result.canceled.push(row.software);
-  });
-  plan.flag.forEach(function (row) {
-    row.note = appendNote_(row.note, notes.flag);
-    sheet.getRange(row.rowIndex, COL.NOTE).setValue(row.note);
-    result.flagged.push(row.software);
-  });
-
-  if (plan.cancel.length > 0) {
-    staleOtherSoftwareNotes_(rows, sub).forEach(function (row) {
-      row.note = stripOtherSoftwareNote_(row.note);
-      sheet.getRange(row.rowIndex, COL.NOTE).setValue(row.note);
-    });
-  }
-  return result;
+  return { rows: rows, added: split.toAdd, duplicates: split.duplicates, canceled: [] };
 }
 
 /** 重新排序並寫回狀態與順位；rows 內的 status / rank 也會同步更新。 */
@@ -585,66 +550,11 @@ function splitSelections_(rows, sub) {
   return { toAdd: toAdd, duplicates: duplicates };
 }
 
-/**
- * 同一帳號重新填表以最後一次為準。比這次送出更早的登記中，這次沒再選的軟體：
- * - 未核准、未發放 → cancel (改為「取消」，名額釋出、備取遞補)
- * - 已勾選核准但未發放 → flag (不動，備註請管理者確認)
- * - 已發放、已取消、TeacherSay → 不動
- * 只看時間早於這次送出的登記，所以補登依序重跑時，較早的回應不會取消較晚的登記。
- * @returns {{cancel: Object[], flag: Object[]}}
- */
-function planReplacement_(rows, sub) {
-  const email = normalize_(sub.email);
-  const subTime = timeValue_(sub.time);
-  const plan = { cancel: [], flag: [] };
-  rows.forEach(function (row) {
-    if (normalize_(row.email) !== email || timeValue_(row.time) >= subTime) return;
-    if (row.software === TABLET_ITEM) return; // 平板借用與教學軟體互不取消
-    if (row.software === REQUIRED_SOFTWARE || sub.selections.indexOf(row.software) >= 0) return;
-    if (row.status === STATUS.CANCEL || row.status === STATUS.ISSUED) return;
-    (row.approved ? plan.flag : plan.cancel).push(row);
-  });
-  return plan;
-}
-
-function resubmitNotes_(whenText) {
-  return {
-    cancel: '申請人 ' + whenText + ' 重新填寫，未再選此項，已自動取消',
-    flag: '申請人 ' + whenText + ' 重新填寫時未選此項（已核准未發放），請確認是否保留'
-  };
-}
-
 /** 在備註後面加一段文字；已經有同樣的文字就不重複加 (補登重跑時)。 */
 function appendNote_(note, text) {
   const current = String(note || '').trim();
   if (current.indexOf(text) >= 0) return current;
   return current ? current + '；' + text : text;
-}
-
-const OTHER_SOFTWARE_NOTE_RE = /此帳號另登記了：[^（]*（每人除 TeacherSay 外限一項，請確認）/;
-
-function stripOtherSoftwareNote_(note) {
-  return String(note || '').replace(OTHER_SOFTWARE_NOTE_RE, '').split('；')
-    .map(function (part) { return part.trim(); })
-    .filter(function (part) { return part; })
-    .join('；');
-}
-
-/**
- * 重新填表取消舊登記後，這個帳號仍有效的登記中帶著「此帳號另登記了」提醒的列。
- * 只有在這個帳號 (含這次選的) 除 TeacherSay 外已不超過一項時才回傳，表示提醒已過時。
- */
-function staleOtherSoftwareNotes_(rows, sub) {
-  const email = normalize_(sub.email);
-  const mine = rows.filter(function (row) {
-    return normalize_(row.email) === email && row.status !== STATUS.CANCEL;
-  });
-  const held = [];
-  mine.map(function (row) { return row.software; }).concat(sub.selections).forEach(function (software) {
-    if (software !== REQUIRED_SOFTWARE && software !== TABLET_ITEM && held.indexOf(software) < 0) held.push(software);
-  });
-  if (held.length > 1) return [];
-  return mine.filter(function (row) { return OTHER_SOFTWARE_NOTE_RE.test(row.note); });
 }
 
 /**
@@ -754,7 +664,8 @@ function computeStats_(rows, softwareList) {
 function buildRemainingText_(stats, updatedAt, exclude) {
   const skip = exclude || [];
   const lines = [
-    '除 TeacherSay 外只能再選一項，可選「' + NONE_CHOICE + '」。依登記先後排序；額滿後仍可登記，將列為備取。',
+    '每次填表除 TeacherSay 外再選一項，也可選「' + NONE_CHOICE + '」；要申請其他軟體請再填一次表單。' +
+      '依登記先後排序；額滿後仍可登記，將列為備取。',
     '目前剩餘名額' + (updatedAt ? '（' + updatedAt + ' 更新）' : '') + '：'
   ];
   stats.forEach(function (stat) {
@@ -811,15 +722,12 @@ function describeOutcome_(outcome) {
 }
 
 /**
- * @param {Object} [changes] 重新填表的結果：canceled 已取消的舊登記、flagged 已核准但這次沒選的軟體；
- *   resentFor 補寄回條時填申請時間 (文字)
+ * @param {Object} [changes] resentFor：補寄回條時填申請時間 (文字)
  */
 function buildReceiptHtml_(sub, outcomes, changes) {
   const items = outcomes.map(function (outcome) {
     return '<li><b>' + escapeHtml_(outcome.software) + '</b>：' + escapeHtml_(describeOutcome_(outcome)) + '</li>';
   }).join('');
-  const canceled = (changes && changes.canceled) || [];
-  const flagged = (changes && changes.flagged) || [];
   const resentFor = (changes && changes.resentFor) || '';
   const needsWorkspace = !isEmail_(sub.workspace) && outcomes.some(function (outcome) {
     return outcome.software === WORKSPACE_ACCOUNT_SOFTWARE && outcome.status !== STATUS.INELIGIBLE;
@@ -828,14 +736,10 @@ function buildReceiptHtml_(sub, outcomes, changes) {
     (resentFor ? '<p>此為補寄的登記回條：您於 ' + escapeHtml_(resentFor) + ' 送出的申請，目前登記結果如下：</p>'
       : '<p>已收到您的教學軟體授權登記，結果如下：</p>') +
     '<ul>' + items + '</ul>' +
-    (canceled.length ? '<p>重新填寫以最後一次為準，您先前登記、這次未再選的軟體<b>已取消</b>：' +
-      escapeHtml_(canceled.join('、')) + '。</p>' : '') +
-    (flagged.length ? '<p>下列軟體資訊組已審核通過，這次您未再選，資訊組會再與您確認是否保留：' +
-      escapeHtml_(flagged.join('、')) + '。</p>' : '') +
     (needsWorkspace ? '<p>您申請了 ' + escapeHtml_(WORKSPACE_ACCOUNT_SOFTWARE) + '，但未填寫學校帳號（@' + SCHOOL_DOMAIN +
       '）。這項授權需開通在學校帳號，請洽資訊組補填。</p>' : '') +
     '<p>目前<b>尚未發放授權</b>。資訊組審核後，將另行寄信通知授權序號或開通方式。</p>' +
-    '<p>' + escapeHtml_(RESUBMIT_RULE_TEXT) + '</p>' +
+    '<p>' + escapeHtml_(APPLY_AGAIN_TEXT) + '</p>' +
     '<br><p>' + SCHOOL_SIGNATURE + '</p>' +
     '<p style="color: grey; font-size: 12px;">此為系統自動發送信件，請勿直接回覆。</p>';
 }
@@ -988,35 +892,9 @@ function readRegistrations_(sheet) {
   });
 }
 
-/**
- * 每人除 TeacherSay 外限一項：同一帳號已登記 (或同一筆回應同時勾了) 其他軟體時，
- * 在新登記的備註提醒管理者。不改變排序，由管理者決定是否取消。
- * @returns {Object<string, string>} 軟體名稱 → 備註
- */
-function otherSoftwareNotes_(rows, sub, toAdd) {
-  const email = normalize_(sub.email);
-  const held = [];
-  rows.forEach(function (row) {
-    if (normalize_(row.email) !== email || row.status === STATUS.CANCEL || row.software === REQUIRED_SOFTWARE) return;
-    if (row.software === TABLET_ITEM) return;
-    if (held.indexOf(row.software) < 0) held.push(row.software);
-  });
-  const notes = {};
-  toAdd.forEach(function (software) {
-    if (software === REQUIRED_SOFTWARE) return;
-    const others = held.filter(function (name) { return name !== software; });
-    if (others.length > 0) {
-      notes[software] = '此帳號另登記了：' + others.join('、') + '（每人除 TeacherSay 外限一項，請確認）';
-    }
-    if (held.indexOf(software) < 0) held.push(software);
-  });
-  return notes;
-}
-
-function appendRegistrations_(sheet, sub, softwareNames, extraNotes) {
-  const extra = extraNotes || {};
+function appendRegistrations_(sheet, sub, softwareNames) {
   const values = softwareNames.map(function (software) {
-    const note = [registrationNote_(sub, software), extra[software] || ''].filter(function (text) { return text; }).join('；');
+    const note = registrationNote_(sub, software);
     const tablet = software === TABLET_ITEM && sub.tablet ? sub.tablet : null;
     return [sub.time, sub.name, sub.email, sub.identity, software, tablet ? STATUS.REGISTERED : '', '', false, '', '', note, sub.workspace,
       tablet ? tablet.cart : '', tablet ? tablet.count : ''];

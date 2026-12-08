@@ -133,7 +133,7 @@ function menuBackfill() {
   }
   recalcAll_(ss);
   notify_('補登完成，新增 ' + result.added + ' 筆登記' +
-    (result.canceled ? '；依重新填寫（以最後一次為準）取消 ' + result.canceled + ' 筆舊登記' : '') + '。');
+    (result.canceled ? '；平板借用重新填寫取代 ' + result.canceled + ' 筆舊的平板借用登記' : '') + '。');
 }
 
 /**
@@ -466,7 +466,7 @@ function syncAccountSheet_(ss, row) {
  * 把授權申請表單的回應分頁中、尚未登記的申請補進「申請登記」。
  * 只讀 setupForm() 所建立表單的回應分頁，舊表單的回應不會被匯入。
  * 同一帳號＋軟體不會重複登記，可重複執行；不寄送回條。
- * 同一帳號重新填表以最後一次為準，依時間順序重跑時結果相同。
+ * 依時間順序重跑每一筆回應 (平板借用以最後一次為準)，結果相同，可重複執行。
  * @returns {{added: number, canceled: number}} 新增的登記筆數、因重新填寫而取消的舊登記筆數
  */
 function backfillFromResponses_(ss) {

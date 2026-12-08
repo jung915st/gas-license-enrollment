@@ -137,18 +137,6 @@ function runEnrollmentTests() {
     ['TeacherSay 專業版', 'Google AI Pro 教育版']);
 
   // --- 同一帳號另登記其他軟體的提醒 ---
-  const held = [
-    { email: 'W@gmail.com', software: 'TeacherSay 專業版', status: STATUS.OK },
-    { email: 'w@gmail.com', software: 'Kahoot 教師版', status: STATUS.OK },
-    { email: 'w@gmail.com', software: 'Padlet 學校版', status: STATUS.CANCEL },
-    { email: 'x@gmail.com', software: 'HiTeach 專業版', status: STATUS.OK }
-  ];
-  check('另登記提醒：已有 Kahoot 再登記 HiTeach', otherSoftwareNotes_(held, { email: 'w@gmail.com' }, ['HiTeach 專業版']),
-    { 'HiTeach 專業版': '此帳號另登記了：Kahoot 教師版（每人除 TeacherSay 外限一項，請確認）' });
-  check('另登記提醒：取消的與 TeacherSay 不算', otherSoftwareNotes_(held.slice(2), { email: 'w@gmail.com' }, ['TeacherSay 專業版', 'HiTeach 專業版']), {});
-  check('另登記提醒：同一筆舊回應勾了兩項', otherSoftwareNotes_([], { email: 'n@gmail.com' }, ['Kahoot 教師版', 'HiTeach 專業版']),
-    { 'HiTeach 專業版': '此帳號另登記了：Kahoot 教師版（每人除 TeacherSay 外限一項，請確認）' });
-
   // --- 學校帳號規則 (表單驗證用) ---
   const schoolRe = new RegExp(schoolAccountPattern_());
   check('學校帳號規則', ['a@mail.lres.tc.edu.tw', 'A@MAIL.LRES.TC.EDU.TW', 'a@gmail.com', 'a@mailxlres.tc.edu.tw', 'a@mail.lres.tc.edu.tw.x.com']
@@ -227,43 +215,11 @@ function runEnrollmentTests() {
   check('補登不會救回已取消的同一筆回應',
     splitSelections_(existing, { email: 'gone@x.tw', time: at(2), selections: ['Kahoot 教師版'] }).toAdd, []);
 
-  // --- 重新填表以最後一次為準 ---
-  const mine = [
-    reg(1, 'R@x.tw', '一年級', 'TeacherSay 專業版', { status: STATUS.OK }),
-    reg(1, 'r@x.tw', '一年級', 'Kahoot 教師版', { status: STATUS.OK }),
-    reg(1, 'r@x.tw', '一年級', 'Padlet 學校版', { status: STATUS.WAIT }),
-    reg(2, 'r@x.tw', '一年級', 'HiTeach 專業版', { status: STATUS.OK, approved: true }),
-    reg(2, 'r@x.tw', '一年級', 'Wordwall 專業版', { status: STATUS.ISSUED }),
-    reg(2, 'r@x.tw', '一年級', 'Wayground (Quizizz)', { status: STATUS.CANCEL }),
-    reg(9, 'r@x.tw', '一年級', 'Google AI Pro 教育版', { status: STATUS.OK }),
-    reg(1, 'other@x.tw', '一年級', 'Kahoot 教師版', { status: STATUS.OK })
-  ];
+  // --- 分次申請：只新增，不取消 ---
   const software = function (list) { return list.map(function (row) { return row.software; }); };
-  const replan = planReplacement_(mine, { email: 'r@x.tw', time: at(5), selections: ['TeacherSay 專業版', 'Kahoot 教師版'] });
-  check('重新填表：沒再選的取消、已核准只提醒；已發放、已取消、較晚的登記與別人不動',
-    [software(replan.cancel), software(replan.flag)], [['Padlet 學校版'], ['HiTeach 專業版']]);
-  check('重新填表：沒有 TeacherSay 的舊回應也不會取消 TeacherSay',
-    software(planReplacement_(mine, { email: 'r@x.tw', time: at(5), selections: ['Kahoot 教師版'] }).cancel), ['Padlet 學校版']);
-  check('重新填表：同一筆回應 (時間相同) 不取消任何登記',
-    planReplacement_(mine, { email: 'r@x.tw', time: at(1), selections: ['TeacherSay 專業版'] }).cancel.length, 0);
   check('備註：附加在後面、同樣的文字不重複', [appendNote_('', 'A'), appendNote_('X', 'A'), appendNote_('X；A', 'A')], ['A', 'X；A', 'X；A']);
-  const staleNote = '學校帳號非 @mail.lres.tc.edu.tw；此帳號另登記了：Wayground (Quizizz)、Padlet 學校版（每人除 TeacherSay 外限一項，請確認）';
-  check('過時的「另登記了」提醒只拿掉那一段', stripOtherSoftwareNote_(staleNote), '學校帳號非 @mail.lres.tc.edu.tw');
-  const flaggedRows = [
-    reg(1, 's@x.tw', '一年級', 'HiTeach 專業版', { status: STATUS.OK, approved: true }),
-    reg(1, 's@x.tw', '一年級', 'Padlet 學校版', { status: STATUS.CANCEL, note: staleNote }),
-    reg(1, 's@x.tw', '一年級', 'Kahoot 教師版', { status: STATUS.OK, note: '此帳號另登記了：HiTeach 專業版（每人除 TeacherSay 外限一項，請確認）' })
-  ];
-  check('仍持有兩項 (已核准的沒取消) 時保留「另登記了」提醒',
-    staleOtherSoftwareNotes_(flaggedRows, { email: 's@x.tw', selections: ['TeacherSay 專業版', 'Kahoot 教師版'] }).length, 0);
-  check('只剩一項時，有效登記上的「另登記了」提醒視為過時 (已取消的列不動)',
-    software(staleOtherSoftwareNotes_(flaggedRows.slice(1), { email: 's@x.tw', selections: ['TeacherSay 專業版', 'Kahoot 教師版'] })),
-    ['Kahoot 教師版']);
-  const changedHtml = buildReceiptHtml_({ name: '王', workspace: '' }, [{ software: 'Kahoot 教師版', status: STATUS.OK, rank: 1, isNew: false }],
-    { canceled: ['Padlet 學校版', 'HiTeach 專業版'], flagged: ['Wordwall 專業版'] });
-  check('回條：列出已取消與待確認的軟體',
-    [changedHtml.indexOf('<b>已取消</b>：Padlet 學校版、HiTeach 專業版') >= 0, changedHtml.indexOf('確認是否保留：Wordwall 專業版') >= 0], [true, true]);
-  check('回條：說明重新填寫以最後一次為準', changedHtml.indexOf(RESUBMIT_RULE_TEXT) >= 0, true);
+  const againHtml = buildReceiptHtml_({ name: '王', workspace: '' }, [{ software: 'Kahoot 教師版', status: STATUS.OK, rank: 1, isNew: true }]);
+  check('回條：說明可以分次申請、不會取消已登記的軟體', [againHtml.indexOf(APPLY_AGAIN_TEXT) >= 0, againHtml.indexOf('以最後一次為準')], [true, -1]);
   // --- 平板借用 ---
   const tr = function (cart, mode, count) {
     const r = tabletRequest_(cart, mode, count, DEFAULT_TABLET_CARTS);
@@ -302,11 +258,6 @@ function runEnrollmentTests() {
     reg(1, 't@x.tw', '一年級', '平板借用', { status: STATUS.REGISTERED }),
     reg(1, 't@x.tw', '一年級', 'Kahoot 教師版', { status: STATUS.OK })
   ];
-  check('重新填寫教學軟體不會取消平板借用',
-    planReplacement_(withTablet, { email: 't@x.tw', time: at(5), selections: ['TeacherSay 專業版'] }).cancel.map(function (r) { return r.software; }),
-    ['Kahoot 教師版']);
-  check('平板借用不算「另登記了其他軟體」',
-    otherSoftwareNotes_(withTablet.slice(0, 1), { email: 't@x.tw' }, ['Kahoot 教師版']), {});
   check('平板借用的排序狀態維持「已登記」',
     rankRegistrations_(withTablet, softwareList).map(function (r) { return r.status; }), ['已登記', '正取']);
 
@@ -327,7 +278,7 @@ function runEnrollmentTests() {
     [normalize_(resend.send[0].sub.email), resend.send[0].sub.workspace, resend.send[0].since.getTime()], ['q@x.tw', 'q@mail.lres.tc.edu.tw', at(3).getTime()]);
   const resendHtml = buildReceiptHtml_(resend.send[0].sub, resend.send[0].outcomes, { resentFor: '11/16 09:03' });
   check('補寄：回條註明補寄與申請時間，結果不加「先前已登記過」',
-    [resendHtml.indexOf('此為補寄的登記回條：您於 11/16 09:03 送出的申請') >= 0, resendHtml.indexOf('您先前已登記過'), resendHtml.indexOf(RESUBMIT_RULE_TEXT) >= 0],
+    [resendHtml.indexOf('此為補寄的登記回條：您於 11/16 09:03 送出的申請') >= 0, resendHtml.indexOf('您先前已登記過'), resendHtml.indexOf(APPLY_AGAIN_TEXT) >= 0],
     [true, -1, true]);
   check('回條：沒有變更時不出現取消段落',
     buildReceiptHtml_({ name: '王', workspace: '' }, [{ software: 'Kahoot 教師版', status: STATUS.OK, rank: 1, isNew: true }]).indexOf('已取消'), -1);
