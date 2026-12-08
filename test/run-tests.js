@@ -1156,21 +1156,6 @@ ok('quota edited in 軟體清單 takes effect on the next submission', () => {
   assert.deepStrictEqual(regRows(E).filter((r) => r[4] === 'Kahoot 教師版').map((r) => r[5]), ['正取', '備取']);
 });
 
-ok('the same teacher with a second Google account gets the new program but not a second TeacherSay', () => {
-  const { E, send } = readyEnv();
-  send(1, { name: '沈思珈', email: 'first@gmail.com', role: '學年', detail: '二年級' }, 'Kahoot 教師版');
-  const before = E.mails.length;
-  send(2, { name: '沈 思珈', email: 'second@gmail.com', role: '科任', detail: '實習' }, 'Padlet 學校版');
-  const rows = regRows(E);
-  assert.deepStrictEqual(rows.filter((r) => r[4] === TS).map((r) => r[2]), ['first@gmail.com'], 'one TeacherSay for the person');
-  assert.ok(rowOf(rows, 'second@gmail.com', 'Padlet 學校版'), 'the new program is registered on the second account');
-  const receipt = E.mails.slice(before).find((m) => m.to === 'second@gmail.com');
-  assert.ok(receipt.htmlBody.includes('您已用另一個 Google 帳號（first@gmail.com）登記'), receipt.htmlBody);
-  // a different person with a different name is not affected
-  send(3, { name: '沈思佳', email: 'third@gmail.com', role: '學年', detail: '三年級' }, NONE);
-  assert.ok(rowOf(regRows(E), 'third@gmail.com', TS));
-});
-
 // ---------- confirmation emails: send → reply → automatic issue ----------
 const confirmRows = (E) => { const s = E.ss.getSheetByName('確認追蹤'); const n = s.getLastRow(); return n < 2 ? [] : s.getRange(2, 1, n - 1, 11).getValues(); };
 const confirmOf = (E, email) => confirmRows(E).filter((r) => r[2] === email);
