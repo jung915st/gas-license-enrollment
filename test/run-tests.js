@@ -6,7 +6,7 @@ const vm = require('vm');
 const assert = require('assert');
 
 const dir = process.argv[2] || path.join(__dirname, '..');
-const files = ['code.gs', 'allocate.gs', 'setupForm.gs', 'confirm.gs', 'tests_enrollment.gs'];
+const files = ['code.gs', 'allocate.gs', 'setupForm.gs', 'confirm.gs', 'confirmReply.gs', 'tests_enrollment.gs'];
 
 // ---------- fake spreadsheet ----------
 class Range {
@@ -159,6 +159,17 @@ function makeEnv(opts) {
   const props = {};
   const triggers = [];
   const drivePermissions = [];
+  // fake Gmail mailbox of the admin: threads of {id, from, subject, body, date, auto}
+  const gmail = { threads: [], labels: {}, queries: [], nextId: 1 };
+  const wrapThread = (th) => ({
+    getId: () => th.id,
+    getMessages: () => th.messages.map((m) => ({
+      getId: () => m.id, getFrom: () => m.from, getSubject: () => m.subject, getDate: () => m.date,
+      getPlainBody: () => m.body, getHeader: (h) => (h === 'Auto-Submitted' ? (m.auto || '') : ''),
+      star: () => { m.starred = true; },
+    })),
+    addLabel: (label) => { if (!th.labels.includes(label.name)) th.labels.push(label.name); },
+  });
   // what Google does when a form is linked to a spreadsheet: a new response tab with the question titles as headers
   const linkForm = (form) => {
     const n = ss.sheets.filter((s) => s.formUrl).length + 1;
@@ -221,7 +232,17 @@ function makeEnv(opts) {
       },
       getRemainingDailyQuota: () => (opts.mailQuota === undefined ? 100 : opts.mailQuota),
     },
-    GmailApp: { sendEmail: () => {} },
+    GmailApp: {
+      sendEmail: () => {},
+      search: (q) => {
+        gmail.queries.push(q);
+        const m = /\{([^}]*)\}/.exec(q);
+        const codes = m ? m[1].split(' ').filter(Boolean) : [];
+        return gmail.threads.filter((th) => th.messages.some((msg) => codes.some((c) => (msg.subject + '\n' + msg.body).includes(c)))).map(wrapThread);
+      },
+      getUserLabelByName: (n) => gmail.labels[n] || null,
+      createLabel: (n) => (gmail.labels[n] = { name: n }),
+    },
     Drive: { Permissions: { create: (resource, fileId) => {
       if (opts.drivePolicyBlocks) throw new Error('The user does not have sufficient permissions for this file.');
       assert.ok(Object.values(forms).some((f) => f.id === fileId), 'permission on an unknown file ' + fileId);
@@ -229,7 +250,7 @@ function makeEnv(opts) {
       return { id: 'perm-' + drivePermissions.length };
     } } },
     HtmlService: {},
-    LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+    LockService: { getScriptLock: () => ({ waitLock: () => {}, tryLock: () => true, releaseLock: () => {} }) },
     PropertiesService: { getScriptProperties: () => ({
       getProperty: (k) => (props[k] === undefined ? null : props[k]),
       setProperty: (k, v) => { props[k] = v; },
@@ -238,13 +259,28 @@ function makeEnv(opts) {
     ScriptApp: {
       EventType: { ON_FORM_SUBMIT: 'ON_FORM_SUBMIT' },
       getProjectTriggers: () => triggers,
-      newTrigger: (fn) => { const b = { forSpreadsheet: () => b, onFormSubmit: () => b, create: () => triggers.push({ getHandlerFunction: () => fn, getEventType: () => 'ON_FORM_SUBMIT' }) }; return b; },
+      newTrigger: (fn) => {
+        let type = 'ON_FORM_SUBMIT';
+        const b = { forSpreadsheet: () => b, onFormSubmit: () => b, timeBased: () => { type = 'CLOCK'; return b; }, everyMinutes: (n) => { b.minutes = n; return b; },
+          create: () => triggers.push({ getHandlerFunction: () => fn, getEventType: () => type, minutes: b.minutes }) };
+        return b;
+      },
+      deleteTrigger: (t) => { const i = triggers.indexOf(t); if (i >= 0) triggers.splice(i, 1); },
     },
   };
   const ctx = vm.createContext(env);
   files.forEach((f) => vm.runInContext(fs.readFileSync(path.join(dir, f), 'utf8'), ctx, { filename: f }));
   const call = (expr, vars) => { Object.assign(env, vars || {}); return vm.runInContext(expr, ctx); };
-  return { ss, mails, alerts, forms, createdForms, props, triggers, env, call, newForm, linkForm, drivePermissions };
+  // a message arriving in the admin's mailbox, in the thread of the email with that subject
+  const receive = (msg) => {
+    const m = Object.assign({ id: 'msg-' + (gmail.nextId++), date: new Date(Date.now() + 60000), body: '', auto: '' }, msg);
+    const base = String(m.subject).replace(/^(re|回覆|答覆)\s*[:：]\s*/i, '');
+    let th = gmail.threads.find((x) => x.subject === base);
+    if (!th) { th = { id: 'th-' + (gmail.nextId++), subject: base, messages: [], labels: [] }; gmail.threads.push(th); }
+    th.messages.push(m);
+    return { thread: th, message: m };
+  };
+  return { ss, mails, alerts, forms, createdForms, props, triggers, env, call, newForm, linkForm, drivePermissions, gmail, receive };
 }
 
 // submit a form response: append to that form's response tab, then fire the spreadsheet trigger
@@ -941,10 +977,12 @@ ok('issuing: approved rows only, HiTeach serials, account wording, one mail per 
   const issued = E.mails.slice(before).filter((m) => m.subject === '【授權核准】教學軟體授權已發放');
   assert.deepStrictEqual(issued.map((m) => m.to).sort(), ['a@gmail.com', 'b@gmail.com', 'c@gmail.com', 'd@gmail.com', 'e@gmail.com']);
   const mailA = issued.find((m) => m.to === 'a@gmail.com');
-  assert.strictEqual(mailA.cc, 'a' + SCHOOL);
-  assert.ok(mailA.htmlBody.includes('<b>Google AI Pro 教育版</b>－授權將開通於您的學校帳號（a' + SCHOOL + '）'));
-  assert.ok(mailA.htmlBody.includes('<b>TeacherSay 專業版</b>－授權將開通於您登記的 Google 帳號（a@gmail.com）'));
   const mailB = issued.find((m) => m.to === 'b@gmail.com');
+  assert.strictEqual(mailA.cc, 'a' + SCHOOL);
+  // the notice text comes from 軟體清單 column E (filled with defaults by 初次設定 → 1)
+  assert.ok(mailA.htmlBody.includes('<b>Google AI Pro 教育版</b>－授權將開通於您的學校帳號 a' + SCHOOL + '，開通後即可使用。'), mailA.htmlBody);
+  assert.ok(mailA.htmlBody.includes('<b>TeacherSay 專業版</b>－請確認已用 a@gmail.com 到 <a href="https://www.teachersay.com/login">https://www.teachersay.com/login</a> 註冊'));
+  assert.ok(mailB.htmlBody.includes('HiTeach 授權序號：<b>HT-A</b>'));
   assert.ok(mailB.htmlBody.includes('HT-A') && !mailB.htmlBody.includes('HT-B') && mailB.cc === undefined);
   const mailD = issued.find((m) => m.to === 'd@gmail.com');
   assert.ok(mailD.htmlBody.includes('TeacherSay') && !mailD.htmlBody.includes('HiTeach'), 'the waitlisted program is not in the notice');
@@ -1116,6 +1154,204 @@ ok('quota edited in 軟體清單 takes effect on the next submission', () => {
   send(1, teacher(1, '一年級'), 'Kahoot 教師版');
   send(2, teacher(2, '一年級'), 'Kahoot 教師版');
   assert.deepStrictEqual(regRows(E).filter((r) => r[4] === 'Kahoot 教師版').map((r) => r[5]), ['正取', '備取']);
+});
+
+// ---------- confirmation emails: send → reply → automatic issue ----------
+const confirmRows = (E) => { const s = E.ss.getSheetByName('確認追蹤'); const n = s.getLastRow(); return n < 2 ? [] : s.getRange(2, 1, n - 1, 11).getValues(); };
+const confirmOf = (E, email) => confirmRows(E).filter((r) => r[2] === email);
+const CONFIRM_MAIL = '【請回覆確認】';
+const ISSUE_MAIL = '【授權核准】教學軟體授權已發放';
+function confirmEnv() {
+  const S = readyEnv();
+  const { E, send } = S;
+  E.ss.getSheetByName('軟體清單').getRange(4, 2).setValue(1); // Kahoot -> 1 seat, so t5 waits
+  send(1, teacher(1, '一年級'), 'HiTeach 專業版');
+  send(2, teacher(2, '二年級'), 'Kahoot 教師版');
+  send(3, teacher(3, '三年級', { workspace: 't3' + SCHOOL }), AI);
+  send(4, teacher(4, '四年級'), NONE);
+  send(5, teacher(5, '五年級'), 'Kahoot 教師版');
+  S.sendConfirmations = (text) => {
+    E.env.__prompt = { button: 'OK', text: text || '' };
+    const before = E.mails.length;
+    E.call('menuSendConfirmations()');
+    return E.mails.slice(before).filter((m) => m.subject.includes(CONFIRM_MAIL));
+  };
+  S.replyTo = (mail, from, body, extra) => E.receive(Object.assign({ from, subject: 'Re: ' + mail.subject,
+    body: (body || '') + '\n\n資訊立人 <lres712@mail.lres.tc.edu.tw> 於 2026年12月8日 週二 下午10:11寫道：\n> 親愛的 老師，您好：\n> 帳號有誤請寫明' }, extra || {}));
+  return S;
+}
+
+ok('confirmation emails go to every 正取 account (not 備取), once, with a code and a 3-day deadline; the reply check is switched on', () => {
+  const S = confirmEnv();
+  const { E } = S;
+  const mails = S.sendConfirmations();
+  assert.deepStrictEqual(mails.map((m) => m.to).sort(), ['t1@gmail.com', 't2@gmail.com', 't3@gmail.com', 't4@gmail.com', 't5@gmail.com']);
+  const m5 = mails.find((m) => m.to === 't5@gmail.com');
+  assert.ok(m5.htmlBody.includes('TeacherSay') && !m5.htmlBody.includes('Kahoot'), 't5 waits for Kahoot, so only TeacherSay is listed');
+  const m1 = mails.find((m) => m.to === 't1@gmail.com');
+  assert.ok(/（確認碼 [A-Z0-9]{6}）$/.test(m1.subject), m1.subject);
+  assert.ok(m1.htmlBody.includes('HiTeach 專業版') && m1.htmlBody.includes('TeacherSay 專業版'));
+  assert.ok(m1.htmlBody.includes('直接按「回覆」送出本信') && m1.htmlBody.includes('不用輸入任何文字'));
+  assert.strictEqual(mails.find((m) => m.to === 't3@gmail.com').cc, 't3' + SCHOOL, 'the AI Pro school account is copied');
+  const rows = confirmRows(E);
+  assert.strictEqual(rows.length, 5);
+  assert.ok(rows.every((r) => r[7] === '待回覆'));
+  const r1 = confirmOf(E, 't1@gmail.com')[0];
+  assert.strictEqual(r1[5], 'TeacherSay 專業版、HiTeach 專業版');
+  const days = (r1[6].getTime() - r1[0].getTime()) / 86400000;
+  assert.ok(days > 3 && days <= 4, 'deadline is the end of the 3rd day after sending: ' + days);
+  assert.ok(E.alerts.some((a) => a.includes('將寄出 5 封確認信')), 'the admin saw the list before sending');
+  const clock = E.triggers.filter((t) => t.getHandlerFunction() === 'checkConfirmReplies');
+  assert.strictEqual(clock.length, 1);
+  assert.strictEqual(clock[0].minutes, 10);
+  assert.strictEqual(S.sendConfirmations().length, 0, 'running it again sends nothing new');
+  assert.strictEqual(E.triggers.filter((t) => t.getHandlerFunction() === 'checkConfirmReplies').length, 1, 'still one trigger');
+  E.call('menuStopConfirmTrigger()');
+  assert.strictEqual(E.triggers.filter((t) => t.getHandlerFunction() === 'checkConfirmReplies').length, 0);
+});
+
+ok('a blank reply issues the licenses and mails the activation text; a change request or a stranger goes to manual review; auto-replies are ignored', () => {
+  const S = confirmEnv();
+  const { E } = S;
+  const mails = S.sendConfirmations();
+  const mailTo = (to) => mails.find((m) => m.to === to);
+  const r1 = S.replyTo(mailTo('t1@gmail.com'), '老師1 <t1@gmail.com>', '');
+  const r2 = S.replyTo(mailTo('t2@gmail.com'), 't2@gmail.com', '帳號打錯了，請改成 t2new@gmail.com');
+  S.replyTo(mailTo('t3@gmail.com'), 't3@gmail.com', '我休假到 12/20', { auto: 'auto-replied' });
+  const r4 = S.replyTo(mailTo('t4@gmail.com'), 'someone@else.tw', '');
+  // the admin had ticked t4 by hand; t1's reply must not issue anyone else's licence
+  const reg = E.ss.getSheetByName('申請登記');
+  const t4row = regRows(E).findIndex((r) => r[2] === 't4@gmail.com' && r[4] === TS) + 2;
+  reg.set(t4row, 8, true);
+  const before = E.mails.length;
+  E.call('checkConfirmReplies()');
+
+  const issued = E.mails.slice(before).filter((m) => m.subject === ISSUE_MAIL);
+  assert.deepStrictEqual(issued.map((m) => m.to), ['t1@gmail.com'], 'only t1 is issued');
+  assert.ok(issued[0].htmlBody.includes('HiTeach 授權序號：<b>HT-A</b>'), 'serial from 序號列表');
+  assert.ok(issued[0].htmlBody.includes('<a href="https://www.teachersay.com/login">'), 'TeacherSay steps from 軟體清單 E');
+  const rows = regRows(E);
+  assert.strictEqual(rowOf(rows, 't1@gmail.com', 'HiTeach 專業版')[5], '已發放');
+  assert.strictEqual(rowOf(rows, 't1@gmail.com', 'HiTeach 專業版')[8], 'HT-A');
+  assert.strictEqual(rowOf(rows, 't1@gmail.com', TS)[5], '已發放');
+  assert.strictEqual(rowOf(rows, 't2@gmail.com', 'Kahoot 教師版')[5], '正取', 'not issued');
+  assert.strictEqual(rowOf(rows, 't2@gmail.com', 'Kahoot 教師版')[7], false, 'not ticked');
+  assert.strictEqual(rowOf(rows, 't4@gmail.com', TS)[5], '正取', 'a ticked but unconfirmed row waits for 發放已核准授權');
+
+  const c1 = confirmOf(E, 't1@gmail.com')[0];
+  assert.strictEqual(c1[7], '已確認');
+  assert.strictEqual(c1[9], '（空白回覆）');
+  assert.ok(c1[10].includes('已發放：TeacherSay 專業版、HiTeach 專業版'), c1[10]);
+  const c2 = confirmOf(E, 't2@gmail.com')[0];
+  assert.strictEqual(c2[7], '待人工處理');
+  assert.ok(c2[9].includes('帳號打錯了') && c2[10].includes('回覆內容需人工確認'));
+  assert.strictEqual(confirmOf(E, 't3@gmail.com')[0][7], '待回覆', 'the out-of-office reply is not a confirmation');
+  const c4 = confirmOf(E, 't4@gmail.com')[0];
+  assert.strictEqual(c4[7], '待人工處理');
+  assert.ok(c4[10].includes('someone@else.tw'), c4[10]);
+
+  assert.deepStrictEqual(r1.thread.labels, ['授權確認/已處理']);
+  assert.deepStrictEqual(r2.thread.labels, ['授權確認/待人工處理']);
+  assert.ok(r2.message.starred && r4.message.starred && !r1.message.starred);
+  assert.ok(E.gmail.labels['授權確認'], 'the parent label exists');
+  assert.ok(E.gmail.queries.every((q) => /^newer_than:\d+d /.test(q)), E.gmail.queries.join(' | '));
+
+  // nothing new: the same replies are not handled twice
+  const n = E.mails.length;
+  E.call('menuCheckConfirmReplies()');
+  assert.strictEqual(E.mails.length, n);
+  assert.ok(E.alerts[E.alerts.length - 1].includes('已確認 0 位，待人工處理 0 封'), E.alerts[E.alerts.length - 1]);
+  // t1 replies again: still issued once
+  S.replyTo(mailTo('t1@gmail.com'), 't1@gmail.com', '謝謝');
+  E.call('checkConfirmReplies()');
+  assert.strictEqual(E.mails.length, n);
+  // t3 answers properly from the school account
+  S.replyTo(mailTo('t3@gmail.com'), 't3' + SCHOOL, '收到，沒問題');
+  E.call('checkConfirmReplies()');
+  const t3mail = E.mails.slice(n).find((m) => m.subject === ISSUE_MAIL);
+  assert.strictEqual(t3mail.to, 't3@gmail.com');
+  assert.ok(t3mail.htmlBody.includes('授權將開通於您的學校帳號 t3' + SCHOOL));
+  assert.strictEqual(confirmOf(E, 't3@gmail.com')[0][7], '已確認');
+
+  // the admin handles t2 by hand
+  E.env.__prompt = { button: 'OK', text: 't2@gmail.com' };
+  E.call('menuManualConfirm()');
+  assert.strictEqual(rowOf(regRows(E), 't2@gmail.com', 'Kahoot 教師版')[5], '已發放');
+  assert.strictEqual(confirmOf(E, 't2@gmail.com')[0][7], '已確認');
+  assert.strictEqual(confirmOf(E, 't2@gmail.com')[0][9], '（管理者手動確認）');
+});
+
+ok('a confirmed program that can no longer be issued is left for the admin, not lost', () => {
+  const S = confirmEnv();
+  const { E } = S;
+  const mails = S.sendConfirmations();
+  S.lic.set(3, 2, 'taken@x.tw'); // HT-A and HT-B both used up
+  S.lic.set(4, 2, 'taken@x.tw');
+  S.replyTo(mails.find((m) => m.to === 't1@gmail.com'), 't1@gmail.com', '');
+  E.call('checkConfirmReplies()');
+  const rows = regRows(E);
+  assert.strictEqual(rowOf(rows, 't1@gmail.com', TS)[5], '已發放', 'TeacherSay still goes out');
+  assert.strictEqual(rowOf(rows, 't1@gmail.com', 'HiTeach 專業版')[5], '正取');
+  assert.strictEqual(rowOf(rows, 't1@gmail.com', 'HiTeach 專業版')[7], true, 'ticked, so 發放已核准授權 picks it up later');
+  const c1 = confirmOf(E, 't1@gmail.com')[0];
+  assert.strictEqual(c1[7], '待人工處理');
+  assert.ok(c1[10].includes('沒有可用序號'), c1[10]);
+});
+
+ok('after the deadline: unconfirmed 正取 are cancelled, 備取 move up and get their own confirmation email', () => {
+  const S = confirmEnv();
+  const { E } = S;
+  const mails = S.sendConfirmations();
+  S.replyTo(mails.find((m) => m.to === 't1@gmail.com'), 't1@gmail.com', '');
+  S.replyTo(mails.find((m) => m.to === 't4@gmail.com'), 't4@gmail.com', '請問怎麼用？');
+  S.replyTo(mails.find((m) => m.to === 't5@gmail.com'), 't5@gmail.com', '');
+  E.call('checkConfirmReplies()');
+  // nothing has expired yet
+  E.call('menuExpireUnconfirmed()');
+  assert.ok(E.alerts[E.alerts.length - 1].includes('沒有已過期限仍未回覆的確認信'));
+  // move every deadline into the past
+  const sheet = E.ss.getSheetByName('確認追蹤');
+  for (let r = 2; r <= sheet.getLastRow(); r++) sheet.set(r, 7, new Date(Date.now() - 3600000));
+  const before = E.mails.length;
+  E.call('menuExpireUnconfirmed()');
+  const rows = regRows(E);
+  assert.strictEqual(rowOf(rows, 't2@gmail.com', 'Kahoot 教師版')[5], '取消');
+  assert.ok(rowOf(rows, 't2@gmail.com', 'Kahoot 教師版')[10].includes('逾期未回覆確認信'));
+  assert.strictEqual(rowOf(rows, 't2@gmail.com', TS)[5], '取消');
+  assert.strictEqual(rowOf(rows, 't3@gmail.com', AI)[5], '取消');
+  assert.strictEqual(rowOf(rows, 't4@gmail.com', TS)[5], '正取', 't4 replied (manual review), so it is not cancelled');
+  assert.strictEqual(rowOf(rows, 't1@gmail.com', TS)[5], '已發放');
+  assert.strictEqual(rowOf(rows, 't5@gmail.com', 'Kahoot 教師版')[5], '正取', 't5 moves up');
+  assert.strictEqual(confirmOf(E, 't2@gmail.com')[0][7], '逾期取消');
+  assert.strictEqual(confirmOf(E, 't4@gmail.com')[0][7], '待人工處理');
+  const promoted = E.mails.slice(before).filter((m) => m.subject.includes(CONFIRM_MAIL));
+  assert.deepStrictEqual(promoted.map((m) => m.to), ['t5@gmail.com']);
+  assert.ok(promoted[0].htmlBody.includes('Kahoot 教師版') && !promoted[0].htmlBody.includes('TeacherSay'), 'only the program that moved up');
+  const msg = E.alerts.find((a) => a.includes('遞補為正取'));
+  assert.ok(msg && msg.includes('老師5'), msg);
+  assert.deepStrictEqual(confirmOf(E, 't5@gmail.com').map((r) => r[5] + ':' + r[7]), ['TeacherSay 專業版:已確認', 'Kahoot 教師版:待回覆']);
+  // a late reply from t2 goes to the admin
+  const late = S.replyTo(mails.find((m) => m.to === 't2@gmail.com'), 't2@gmail.com', '');
+  E.call('checkConfirmReplies()');
+  assert.deepStrictEqual(late.thread.labels, [], 'only open codes are searched; the admin sees the late reply in the inbox');
+});
+
+ok('初次設定 → 1 adds the 開通說明 column and 確認追蹤 tab without overwriting what the admin typed', () => {
+  const S = schoolEnv();
+  const { E } = S;
+  const sw = E.ss.insertSheet('軟體清單');
+  sw.getRange(1, 1, 1, 4).setValues([['軟體名稱', '可用授權數', '分配方式（序號／帳號）', '申請限制（有填＝每組限一位）']]);
+  sw.appendRow(['Kahoot 教師版', 5, '帳號', '']);
+  sw.appendRow(['HiTeach 專業版', 15, '序號', '', '自訂的說明 {serial}']);
+  sw.appendRow(['Canva', 3, '帳號', '']);
+  E.call('setupSheets()');
+  assert.ok(String(sw.get(1, 5)).startsWith('開通說明'));
+  assert.strictEqual(sw.get(2, 5), '授權將開通於您登記的 Google 帳號 {email}，開通後以該帳號登入即可使用。');
+  assert.strictEqual(sw.get(3, 5), '自訂的說明 {serial}');
+  assert.strictEqual(sw.get(4, 5), '授權將開通於您登記的 Google 帳號 {email}，開通後以該帳號登入即可使用。');
+  assert.ok(E.ss.getSheetByName('確認追蹤'));
+  assert.ok(String(sw.get(5, 5)).includes('teachersay.com'), 'the TeacherSay row added by setup carries its own text');
+  assert.ok(E.alerts.some((a) => a.includes('已填入 2 項預設文字')), E.alerts.join('\n'));
 });
 
 console.log('\n' + passed + ' scenario groups passed');

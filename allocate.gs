@@ -25,6 +25,15 @@ function onOpen() {
     .addItem('從表單回應補登（漏登時使用）', 'menuBackfill')
     .addItem('補寄登記回條（輸入 Google 帳號）', 'menuResendReceipts')
     .addSeparator()
+    .addSubMenu(SpreadsheetApp.getUi().createMenu('確認信（回覆後自動發放）')
+      .addItem('寄送確認信給正取', 'menuSendConfirmations')
+      .addItem('立即檢查確認回覆', 'menuCheckConfirmReplies')
+      .addItem('手動確認並發放（輸入 Google 帳號）', 'menuManualConfirm')
+      .addItem('逾期未確認：取消並遞補備取', 'menuExpireUnconfirmed')
+      .addSeparator()
+      .addItem('開啟自動檢查回覆（每 10 分鐘）', 'menuStartConfirmTrigger')
+      .addItem('停止自動檢查回覆', 'menuStopConfirmTrigger'))
+    .addSeparator()
     .addSubMenu(SpreadsheetApp.getUi().createMenu('初次設定')
       .addItem('1. 初始化分頁', 'setupSheets')
       .addItem('2. 建立新申請表單（已建立則更新）', 'setupForm')
@@ -114,7 +123,7 @@ function menuIssueApproved() {
     lock.releaseLock();
   }
   recalcAll_(ss);
-  notify_(summary);
+  notify_(summary.text);
 }
 
 function menuBackfill() {
@@ -312,7 +321,7 @@ function planIssue_(rows, softwareList, serials) {
     }
     issuedCount[sw.name] = (issuedCount[sw.name] || 0) + 1;
     (takenGroups[sw.name] = takenGroups[sw.name] || {})[row.group] = true;
-    issue.push({ row: row, serial: serial, serialRow: serialRow, mode: sw.mode });
+    issue.push({ row: row, serial: serial, serialRow: serialRow, mode: sw.mode, activation: sw.activation || '' });
   });
   return { issue: issue, skipped: skipped };
 }
@@ -362,7 +371,10 @@ function workspaceOf_(items) {
   return '';
 }
 
-/** 寫入序號與狀態，再依申請人合併寄出一封通知信。 */
+/**
+ * 寫入序號與狀態，再依申請人合併寄出一封通知信。
+ * @returns {{text: string, failedEmails: string[]}} 給管理者看的結果，以及通知信寄送失敗的帳號 (已正規化)
+ */
 function executeIssue_(ss, plan) {
   const regSheet = getRegSheet_(ss);
   const serialSheet = ss.getSheetByName(LICENSE_SHEET_NAME);
@@ -388,6 +400,7 @@ function executeIssue_(ss, plan) {
 
   let sent = 0;
   const failed = [];
+  const failedEmails = [];
   Object.keys(byEmail).forEach(function (key) {
     const items = byEmail[key];
     const first = items[0].row;
@@ -402,6 +415,7 @@ function executeIssue_(ss, plan) {
       sent++;
     } catch (error) {
       failed.push(first.name + ' (' + first.email + ')：' + error);
+      failedEmails.push(key);
       items.forEach(function (item) {
         regSheet.getRange(item.row.rowIndex, COL.NOTE).setValue('通知信寄送失敗，請人工通知');
       });
@@ -421,23 +435,20 @@ function executeIssue_(ss, plan) {
       lines.push('・第 ' + item.row.rowIndex + ' 列 ' + item.row.name + '／' + item.row.software + '：' + item.reason);
     });
   }
-  return lines.join('\n');
+  return { text: lines.join('\n'), failedEmails: failedEmails };
 }
 
 function buildIssueHtml_(name, email, workspace, items) {
   const list = items.map(function (item) {
     const useWorkspace = item.row.software === WORKSPACE_ACCOUNT_SOFTWARE && isEmail_(workspace);
-    const detail = item.mode === MODE.SERIAL
-      ? '授權序號：<b>' + escapeHtml_(item.serial) + '</b>'
-      : (useWorkspace
-        ? '授權將開通於您的學校帳號（' + escapeHtml_(workspace) + '），開通後即可使用'
-        : '授權將開通於您登記的 Google 帳號（' + escapeHtml_(email) + '），開通後以該帳號登入即可使用');
+    const detail = activationHtml_(item.activation, item.mode,
+      { email: email, workspace: workspace, serial: item.serial, name: name, useWorkspace: useWorkspace });
     return '<li><b>' + escapeHtml_(item.row.software) + '</b>－' + detail + '</li>';
   }).join('');
   return '<p>親愛的 ' + escapeHtml_(name) + ' 老師，您好：</p>' +
     '<p>您登記的下列教學軟體授權已核准：</p>' +
     '<ul>' + list + '</ul>' +
-    '<p>序號請妥善保管，並依照軟體指示進行啟用。如有問題請洽資訊組。</p>' +
+    '<p>序號請妥善保管，並依照上面的說明開通或啟用。如有問題請洽資訊組。</p>' +
     '<br><p>' + SCHOOL_SIGNATURE + '</p>' +
     '<p style="color: grey; font-size: 12px;">此為系統自動發送信件，請勿直接回覆。</p>';
 }

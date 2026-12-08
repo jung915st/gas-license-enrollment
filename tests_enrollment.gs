@@ -38,7 +38,7 @@ function runEnrollmentTests() {
   // --- 軟體清單 ---
   check('預設軟體清單共 7 套，TeacherSay 在第一列', [softwareList.length, softwareList[0].name], [7, 'TeacherSay 專業版']);
   check('預設可用授權數 (TeacherSay 不限)', softwareList.map(function (sw) { return quotaText_(sw.quota); }),
-    ['不限', 5, 5, 10, 9, 15, 7]);
+    ['不限', 5, 5, 10, 10, 15, 7]);
   check('可用授權數「不限」的寫法', parseSoftwareRows_([['A', '不限', '', ''], ['B', ' 無限 ', '', ''], ['C', 'Unlimited', '', ''], ['D', '', '', '']])
     .map(function (sw) { return isFinite(sw.quota) ? sw.quota : 'inf'; }), ['inf', 'inf', 'inf', 0]);
   check('只有 Google AI Pro 有每組限一位', softwareList.filter(function (sw) { return sw.limited; })
@@ -46,7 +46,8 @@ function runEnrollmentTests() {
   check('預設分配方式：只有 HiTeach 取序號', softwareList.filter(function (sw) { return sw.mode === MODE.SERIAL; })
     .map(function (sw) { return sw.name; }), ['HiTeach 專業版']);
   check('空白列與非數字數量', parseSoftwareRows_([['', 3, '', ''], ['X', 'abc', '帳號開通', '']]),
-    [{ name: 'X', quota: 0, mode: '帳號', limited: false }]);
+    [{ name: 'X', quota: 0, mode: '帳號', limited: false, activation: '' }]);
+  check('軟體清單 E 欄：開通說明', parseSoftwareRows_([['Y', 1, '帳號', '', ' 到 {email} 註冊 ']])[0].activation, '到 {email} 註冊');
 
   // --- 表單答案解析 ---
   check('複選答案解析', parseSoftwareSelection_('Kahoot 教師版, HiTeach 專業版', softwareList),
@@ -343,6 +344,80 @@ function runEnrollmentTests() {
   check('發放信：Google AI Pro 寫學校帳號，其餘寫 Google 帳號',
     [aiHtml.indexOf('學校帳號（p1@mail.lres.tc.edu.tw）') >= 0, aiHtml.indexOf('Google 帳號（p1@gmail.com）') >= 0], [true, true]);
   check('Email 格式檢查', [isEmail_('a@b.tw'), isEmail_('a@b'), isEmail_('a b@c.tw')], [true, false, false]);
+
+  // --- 開通說明 ---
+  const tsHtml = activationHtml_('請用 {email} 到 https://www.teachersay.com/login 註冊', MODE.ACCOUNT, { email: 'a<b>@x.tw' });
+  check('開通說明：帶入帳號 (跳脫) 並把網址變成連結',
+    [tsHtml.indexOf('a&lt;b&gt;@x.tw') >= 0, tsHtml.indexOf('<a href="https://www.teachersay.com/login">') >= 0], [true, true]);
+  check('開通說明：序號加粗', activationHtml_('序號：{serial}', MODE.SERIAL, { serial: 'S-1' }), '序號：<b>S-1</b>');
+  check('開通說明：序號類沒寫 {serial} 時把序號接在後面', activationHtml_('請啟用', MODE.SERIAL, { serial: 'S-2' }).indexOf('<b>S-2</b>') > 0, true);
+  check('開通說明：學校帳號無效時用登記帳號', activationHtml_('開通於 {workspace}', MODE.ACCOUNT, { email: 'e@x.tw', workspace: 'abc' }), '開通於 e@x.tw');
+  check('開通說明：留空用預設句子', activationHtml_('', MODE.SERIAL, { serial: 'S-3' }), '授權序號：<b>S-3</b>');
+
+  // --- 確認信 ---
+  const cRows = [
+    reg(1, 'c1@gmail.com', '一年級', 'TeacherSay 專業版', { status: STATUS.OK }),
+    reg(2, 'c1@gmail.com', '一年級', 'Kahoot 教師版', { status: STATUS.OK }),
+    reg(3, 'c1@gmail.com', '一年級', 'HiTeach 專業版', { status: STATUS.ISSUED }),
+    reg(4, 'c2@gmail.com', '科任', 'Padlet 學校版', { status: STATUS.WAIT }),
+    reg(5, 'c3@gmail.com', '二年級', 'Google AI Pro 教育版', { status: STATUS.OK, workspace: 'c3@mail.lres.tc.edu.tw' }),
+    reg(6, 'c4@gmail.com', '二年級', TABLET_ITEM, { status: STATUS.OK })
+  ];
+  const cPlan = planConfirmations_(cRows, [], softwareList, []);
+  check('確認信：只寄正取 (不含已發放、備取、平板)，軟體依清單順序',
+    cPlan.send.map(function (x) { return x.email + ':' + x.software.join('+'); }),
+    ['c1@gmail.com:TeacherSay 專業版+Kahoot 教師版', 'c3@gmail.com:Google AI Pro 教育版']);
+  check('確認信：帶學校帳號', cPlan.send[1].workspace, 'c3@mail.lres.tc.edu.tw');
+  const waitingC1 = { email: 'C1@gmail.com', software: ['Kahoot 教師版'], state: CONFIRM_STATE.WAITING };
+  check('確認信：已有待回覆的軟體不重複寄', planConfirmations_(cRows, [waitingC1], softwareList, []).send[0].software, ['TeacherSay 專業版']);
+  check('確認信：指定帳號，找不到的列出', planConfirmations_(cRows, [], softwareList, ['c3@gmail.com', 'c2@gmail.com']),
+    { send: [cPlan.send[1]], missing: ['c2@gmail.com'] });
+
+  const sentAt = new Date(Date.UTC(2026, 11, 8, 14, 30)); // 台灣 12/08 22:30
+  const deadline = confirmDeadline_(sentAt);
+  check('回覆期限：寄出日起第 3 天 23:59 (台灣時間)', deadline.toISOString(), '2026-12-11T15:59:59.000Z');
+  check('回覆期限文字', deadlineText_(deadline), '12/11（五）23:59');
+  check('回覆期限：凌晨寄出也算當天', confirmDeadline_(new Date(Date.UTC(2026, 11, 8, 17, 0))).toISOString(), '2026-12-12T15:59:59.000Z');
+  check('確認碼 6 碼且不重複', (function () { const a = newConfirmCode_([]); return [a.length, /^[A-Z0-9]+$/.test(a), newConfirmCode_([a]) !== a]; })(), [6, true, true]);
+
+  check('回覆文字：去掉引用與 iPhone 簽名', ownReplyText_('確認\n\n從我的 iPhone 傳送\n\n> 親愛的 王 老師，您好：\n> 改帳號'), '確認');
+  check('回覆文字：空白回覆', ownReplyText_('\n\nOn Tue, Dec 8, 2026 at 10:11 PM 資訊立人 <lres712@x.tw> wrote:\n> 親愛的'), '');
+  check('回覆文字：Outlook 的寄件者區塊', ownReplyText_('好的\n________________________________\n寄件者: 資訊立人\n要取消'), '好的');
+  check('回覆文字：中文 Gmail 的「寫道」', ownReplyText_('收到\n\n資訊立人 <lres712@x.tw> 於 2026年12月8日 週二 下午10:11寫道：\n\n> 錯'), '收到');
+
+  const conf = function (extra) {
+    return Object.assign({ code: 'ABC234', email: 'c1@gmail.com', workspace: 'c1@mail.lres.tc.edu.tw', state: CONFIRM_STATE.WAITING,
+      sent: new Date(2026, 11, 8, 9, 0), software: ['TeacherSay 專業版'] }, extra || {});
+  };
+  const mail = function (from, body, extra) {
+    return Object.assign({ from: from, subject: 'Re: ' + CONFIRM_SUBJECT + '（確認碼 ABC234）', body: body, date: new Date(2026, 11, 8, 10, 0), autoSubmitted: '' }, extra || {});
+  };
+  const decide = function (msg, c) { return classifyReply_(msg, [c || conf()], ['lres712@mail.lres.tc.edu.tw']).action; };
+  check('回覆判斷：空白回覆＝確認', decide(mail('王 <c1@gmail.com>', '')), 'confirm');
+  check('回覆判斷：「好的，謝謝」＝確認', decide(mail('c1@gmail.com', '好的，謝謝')), 'confirm');
+  check('回覆判斷：「沒問題」＝確認', decide(mail('c1@gmail.com', '沒問題')), 'confirm');
+  check('回覆判斷：學校帳號回覆＝確認', decide(mail('c1@mail.lres.tc.edu.tw', '')), 'confirm');
+  check('回覆判斷：要改帳號＝人工', decide(mail('c1@gmail.com', '帳號打錯了，請改成 x@gmail.com')), 'manual');
+  check('回覆判斷：不需要某軟體＝人工', decide(mail('c1@gmail.com', '我不需要 Kahoot')), 'manual');
+  check('回覆判斷：問句＝人工', decide(mail('c1@gmail.com', '這要怎麼用？')), 'manual');
+  check('回覆判斷：別的帳號回覆＝人工', decide(mail('other@gmail.com', '')), 'manual');
+  check('回覆判斷：自動回覆不處理', decide(mail('c1@gmail.com', '休假中', { autoSubmitted: 'auto-replied' })), 'ignore');
+  check('回覆判斷：主旨是自動回覆不處理', decide(mail('c1@gmail.com', '休假中', { subject: '自動回覆: ' + CONFIRM_SUBJECT + '（確認碼 ABC234）' })), 'ignore');
+  check('回覆判斷：退信＝人工', decide(mail('Mail Delivery Subsystem <mailer-daemon@googlemail.com>', '確認碼：ABC234',
+    { subject: 'Delivery Status Notification (Failure)' })), 'manual');
+  check('回覆判斷：管理者自己寄的信略過', decide(mail('資訊立人 <lres712@mail.lres.tc.edu.tw>', '')), 'self');
+  check('回覆判斷：確認碼不符不處理', decide(mail('c1@gmail.com', '', { subject: 'Re: 其他信（確認碼 ZZZ999）' })), 'ignore');
+  check('回覆判斷：已確認過再回覆', decide(mail('c1@gmail.com', ''), conf({ state: CONFIRM_STATE.DONE })), 'duplicate');
+  check('回覆判斷：逾期取消後才回覆＝人工', decide(mail('c1@gmail.com', ''), conf({ state: CONFIRM_STATE.EXPIRED })), 'manual');
+  check('回覆判斷：主旨沒有確認碼時看引用的原信', decide(mail('c1@gmail.com', '\n> 確認碼：ABC234', { subject: 'Re: 授權' })), 'confirm');
+
+  const now = new Date(2026, 11, 12, 9, 0);
+  check('逾期：只取過期且待回覆的', expiredConfirms_([
+    conf({ code: 'A', deadline: new Date(2026, 11, 11, 23, 59) }),
+    conf({ code: 'B', deadline: new Date(2026, 11, 13, 23, 59) }),
+    conf({ code: 'C', deadline: new Date(2026, 11, 11, 23, 59), state: CONFIRM_STATE.MANUAL }),
+    conf({ code: 'D', deadline: new Date(2026, 11, 11, 23, 59), state: CONFIRM_STATE.DONE })
+  ], now).map(function (c) { return c.code; }), ['A']);
 
   const failed = results.filter(function (r) { return !r.ok; });
   results.forEach(function (r) { Logger.log((r.ok ? '通過  ' : '失敗  ') + r.name + (r.detail ? '：' + r.detail : '')); });

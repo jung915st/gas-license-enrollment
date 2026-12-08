@@ -93,16 +93,24 @@ const PROP = { FORM_ID: 'ENROLL_FORM_ID', RESPONSE_SHEET_ID: 'ENROLL_RESPONSE_SH
 const MODE = { SERIAL: '序號', ACCOUNT: '帳號' };
 const LIMIT_PER_GROUP_TEXT = '各學年、科任各一位';
 
+// 「軟體清單」E 欄「開通說明」的預設文字；發放通知信逐項列出。可用 {email} {workspace} {serial} {name}
+const ACTIVATION_ACCOUNT_TEXT = '授權將開通於您登記的 Google 帳號 {email}，開通後以該帳號登入即可使用。';
+const ACTIVATION_WORKSPACE_TEXT = '授權將開通於您的學校帳號 {workspace}，開通後即可使用。';
+const ACTIVATION_SERIAL_TEXT = '授權序號：{serial}（請在軟體中輸入序號啟用）';
+
 // 「軟體清單」分頁的預設內容 (分頁不存在時也以此為準)
-// 欄位：軟體名稱、可用授權數、分配方式 (序號 = 從序號列表取號；帳號 = 直接開通在登記的帳號)、申請限制 (有填 = 每組限一位)
+// 欄位：軟體名稱、可用授權數、分配方式 (序號 = 從序號列表取號；帳號 = 直接開通在登記的帳號)、申請限制 (有填 = 每組限一位)、開通說明
+const SOFTWARE_HEADERS = ['軟體名稱', '可用授權數', '分配方式（序號／帳號）', '申請限制（有填＝每組限一位）',
+  '開通說明（發放通知信內容，可用 {email} {workspace} {serial}）'];
 const DEFAULT_SOFTWARE = [
-  ['TeacherSay 專業版', UNLIMITED_TEXT, MODE.ACCOUNT, ''],
-  ['Wayground (Quizizz)', 5, MODE.ACCOUNT, ''],
-  ['Kahoot 教師版', 5, MODE.ACCOUNT, ''],
-  ['Padlet 學校版', 10, MODE.ACCOUNT, ''],
-  ['Wordwall 專業版', 9, MODE.ACCOUNT, ''],
-  ['HiTeach 專業版', 15, MODE.SERIAL, ''],
-  ['Google AI Pro 教育版', 7, MODE.ACCOUNT, LIMIT_PER_GROUP_TEXT]
+  ['TeacherSay 專業版', UNLIMITED_TEXT, MODE.ACCOUNT, '',
+    '請確認已用 {email} 到 https://www.teachersay.com/login 註冊 → 開通後，即可直接登入使用 TEACHER SAY 教學互動白板。'],
+  ['Wayground (Quizizz)', 5, MODE.ACCOUNT, '', ACTIVATION_ACCOUNT_TEXT],
+  ['Kahoot 教師版', 5, MODE.ACCOUNT, '', ACTIVATION_ACCOUNT_TEXT],
+  ['Padlet 學校版', 10, MODE.ACCOUNT, '', ACTIVATION_ACCOUNT_TEXT],
+  ['Wordwall 專業版', 10, MODE.ACCOUNT, '', ACTIVATION_ACCOUNT_TEXT],
+  ['HiTeach 專業版', 15, MODE.SERIAL, '', 'HiTeach 授權序號：{serial}（請在 HiTeach 中輸入序號啟用）'],
+  ['Google AI Pro 教育版', 7, MODE.ACCOUNT, LIMIT_PER_GROUP_TEXT, ACTIVATION_WORKSPACE_TEXT]
 ];
 
 // 「序號列表」D 欄留空時，視為這套軟體的序號 (相容舊版只有 HiTeach 的序號表)
@@ -271,6 +279,32 @@ function quotaText_(value) {
   return isFinite(value) ? value : UNLIMITED_TEXT;
 }
 
+/**
+ * 發放通知信裡某套軟體的開通說明 (HTML)。template 是「軟體清單」E 欄的文字，留空時用預設句子。
+ * {email} {workspace} {serial} {name} 換成實際值，網址變成連結；序號類軟體的說明沒有 {serial} 時把序號接在後面。
+ */
+function activationHtml_(template, mode, values) {
+  const email = String(values.email || '').trim();
+  const workspace = isEmail_(values.workspace) ? String(values.workspace).trim() : email;
+  const serial = String(values.serial || '').trim();
+  let text = String(template || '').trim();
+  if (!text) {
+    if (mode === MODE.SERIAL) return '授權序號：<b>' + escapeHtml_(serial) + '</b>';
+    return values.useWorkspace
+      ? '授權將開通於您的學校帳號（' + escapeHtml_(workspace) + '），開通後即可使用'
+      : '授權將開通於您登記的 Google 帳號（' + escapeHtml_(email) + '），開通後以該帳號登入即可使用';
+  }
+  const hasSerial = text.indexOf('{serial}') >= 0;
+  let html = escapeHtml_(text).replace(/https?:\/\/[^\s<>"'（）()，。、]+/g, function (url) {
+    return '<a href="' + url + '">' + url + '</a>';
+  });
+  const fill = { email: escapeHtml_(email), workspace: escapeHtml_(workspace), name: escapeHtml_(values.name || ''),
+    serial: '<b>' + escapeHtml_(serial) + '</b>' };
+  html = html.replace(/\{(email|workspace|serial|name)\}/g, function (all, key) { return fill[key]; });
+  if (mode === MODE.SERIAL && !hasSerial && serial) html += '　授權序號：<b>' + escapeHtml_(serial) + '</b>';
+  return html;
+}
+
 /** 將「軟體清單」的列轉成設定物件。 */
 function parseSoftwareRows_(values) {
   const list = [];
@@ -281,7 +315,8 @@ function parseSoftwareRows_(values) {
       name: name,
       quota: isUnlimitedText_(row[1]) ? Infinity : Math.max(0, Math.floor(Number(row[1]) || 0)),
       mode: String(row[2] || '').indexOf(MODE.ACCOUNT) >= 0 ? MODE.ACCOUNT : MODE.SERIAL,
-      limited: String(row[3] == null ? '' : row[3]).trim() !== ''
+      limited: String(row[3] == null ? '' : row[3]).trim() !== '',
+      activation: String(row[4] == null ? '' : row[4]).trim()
     });
   });
   return list;
@@ -807,7 +842,7 @@ function buildResendPlan_(rows, emails, softwareList) {
 function getSoftwareList_(ss) {
   const sheet = ss.getSheetByName(SOFTWARE_SHEET_NAME);
   if (sheet && sheet.getLastRow() >= 2) {
-    const list = parseSoftwareRows_(sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues());
+    const list = parseSoftwareRows_(sheet.getRange(2, 1, sheet.getLastRow() - 1, SOFTWARE_HEADERS.length).getValues());
     if (list.length > 0) return list;
   }
   return parseSoftwareRows_(DEFAULT_SOFTWARE);

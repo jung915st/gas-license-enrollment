@@ -66,15 +66,19 @@ function setupSheets() {
   let softwareSheet = ss.getSheetByName(SOFTWARE_SHEET_NAME);
   if (!softwareSheet) {
     softwareSheet = ss.insertSheet(SOFTWARE_SHEET_NAME);
-    const headers = ['軟體名稱', '可用授權數', '分配方式（序號／帳號）', '申請限制（有填＝每組限一位）'];
-    softwareSheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-    softwareSheet.getRange(2, 1, DEFAULT_SOFTWARE.length, 4).setValues(DEFAULT_SOFTWARE);
+    softwareSheet.getRange(1, 1, 1, SOFTWARE_HEADERS.length).setValues([SOFTWARE_HEADERS]);
+    softwareSheet.getRange(2, 1, DEFAULT_SOFTWARE.length, SOFTWARE_HEADERS.length).setValues(DEFAULT_SOFTWARE);
     softwareSheet.getRange(2, 3, 50, 1).setDataValidation(
       SpreadsheetApp.newDataValidation().requireValueInList([MODE.SERIAL, MODE.ACCOUNT], true).build());
     softwareSheet.setFrozenRows(1);
     created.push(SOFTWARE_SHEET_NAME);
   }
   const addedSoftware = ensureRequiredSoftwareRow_(softwareSheet);
+  const filledActivation = ensureActivationColumn_(softwareSheet);
+
+  // 確認追蹤 (確認信寄出與回覆紀錄)
+  if (!ss.getSheetByName(CONFIRM_SHEET_NAME)) created.push(CONFIRM_SHEET_NAME);
+  getConfirmSheet_(ss);
 
   // 申請登記
   const hadRegSheet = !!ss.getSheetByName(REG_SHEET_NAME);
@@ -102,6 +106,7 @@ function setupSheets() {
 
   notify_('分頁初始化完成。' + (created.length ? '\n新增分頁：' + created.join('、') : '') +
     (addedSoftware ? '\n「' + SOFTWARE_SHEET_NAME + '」已加入「' + REQUIRED_SOFTWARE + '」（可用授權數：' + UNLIMITED_TEXT + '）。' : '') +
+    (filledActivation ? '\n「' + SOFTWARE_SHEET_NAME + '」E 欄「開通說明」已填入 ' + filledActivation + ' 項預設文字，可直接修改。' : '') +
     '\n\n請確認「' + SOFTWARE_SHEET_NAME + '」的可用授權數與分配方式。' +
     '分配方式為「序號」的軟體，請在「' + LICENSE_SHEET_NAME + '」貼上序號並於 D 欄標示軟體 (留空視為 ' +
     DEFAULT_SERIAL_SOFTWARE + ')。');
@@ -114,8 +119,37 @@ function ensureRequiredSoftwareRow_(softwareSheet) {
     .map(function (sw) { return normalize_(sw.name); });
   if (names.indexOf(normalize_(REQUIRED_SOFTWARE)) >= 0) return false;
   const row = DEFAULT_SOFTWARE.filter(function (r) { return r[0] === REQUIRED_SOFTWARE; })[0];
-  softwareSheet.getRange(Math.max(lastRow, 1) + 1, 1, 1, 4).setValues([row]);
+  softwareSheet.getRange(Math.max(lastRow, 1) + 1, 1, 1, row.length).setValues([row]);
   return true;
+}
+
+/**
+ * 「軟體清單」補上 E 欄「開通說明」：標題空白時寫入標題，空白的說明填入預設文字 (已填的不覆蓋)。
+ * 回傳填入預設文字的列數。
+ */
+function ensureActivationColumn_(softwareSheet) {
+  const col = SOFTWARE_HEADERS.length;
+  if (String(softwareSheet.getRange(1, col).getValue()).trim() === '') {
+    softwareSheet.getRange(1, col).setValue(SOFTWARE_HEADERS[col - 1]);
+  }
+  const lastRow = softwareSheet.getLastRow();
+  if (lastRow < 2) return 0;
+  const values = softwareSheet.getRange(2, 1, lastRow - 1, col).getValues();
+  let filled = 0;
+  values.forEach(function (row, i) {
+    const name = String(row[0] == null ? '' : row[0]).trim();
+    if (!name || String(row[col - 1] == null ? '' : row[col - 1]).trim() !== '') return;
+    softwareSheet.getRange(i + 2, col).setValue(defaultActivationText_(name, row[2]));
+    filled++;
+  });
+  return filled;
+}
+
+/** 某套軟體的預設開通說明：預設清單有的照用，其餘依分配方式。 */
+function defaultActivationText_(name, modeText) {
+  const known = DEFAULT_SOFTWARE.filter(function (r) { return normalize_(r[0]) === normalize_(name); })[0];
+  if (known) return known[4];
+  return String(modeText || '').indexOf(MODE.ACCOUNT) >= 0 ? ACTIVATION_ACCOUNT_TEXT : ACTIVATION_SERIAL_TEXT;
 }
 
 /** 標題列更新為目前版本的欄位，並設定「狀態」欄的下拉選單。不會動到資料列。 */
