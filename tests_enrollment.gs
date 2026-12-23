@@ -183,6 +183,11 @@ function runEnrollmentTests() {
   ]);
   check('同組第二位備取、行政由管理者分配不限組別、未填不符資格', statuses(ai), ['正取1', '備取1', '正取2', '正取3', '不符資格']);
 
+  const otherLimited = parseSoftwareRows_([['Canva', 5, MODE.ACCOUNT, '限']]);
+  const canva = [reg(1, 'a@x.tw', '行政', 'Canva', { approved: true })];
+  check('其他限制型軟體：行政仍不符資格', rankRegistrations_(canva, otherLimited)[0].status, STATUS.INELIGIBLE);
+  check('其他限制型軟體：行政仍不發放', planIssue_(canva, otherLimited, []).issue.length, 0);
+
   const aiStats = computeStats_(ai, softwareList).filter(function (s) { return s.name === 'Google AI Pro 教育版'; })[0];
   check('限制型軟體剩餘名額 (行政也佔用)', aiStats.remaining, 4);
   check('限制型軟體尚可申請組別', aiStats.openGroups, ['二年級', '三年級', '四年級', '五年級', '六年級']);

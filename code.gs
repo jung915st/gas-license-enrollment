@@ -78,7 +78,7 @@ const ROLE = { GRADE: '學年', SUBJECT: '科任', OFFICE: '行政' };
 const GRADE_CHOICES = ['一年級', '二年級', '三年級', '四年級', '五年級', '六年級'];
 const OFFICE_CHOICES = ['教務處', '學務處', '總務處', '輔導室', '幼兒園'];
 
-// 「每組限一位」軟體受限的組別：各學年＋科任。行政由管理者分配，不限人數但佔用名額
+// 「每組限一位」軟體可申請的組別：各學年＋科任 (行政的 Google AI Pro 由管理者分配，見 isAdminAssigned_)
 const LIMITED_GROUPS = GRADE_CHOICES.concat([ROLE.SUBJECT]);
 
 // 以學校帳號開通的軟體：表單上獨立成「是／否」題，通知信會寫明開通在學校帳號
@@ -544,9 +544,9 @@ function groupOf_(identity) {
   return base;
 }
 
-/** 「每組限一位」的軟體可以給哪些組別：各學年、科任，以及由管理者分配的行政。 */
-function isLimitedEligible_(group) {
-  return group === ROLE.OFFICE || LIMITED_GROUPS.indexOf(group) >= 0;
+/** 由管理者分配的登記：行政的 Google AI Pro。不受每組限一位限制，但佔用名額。其他限制型軟體不適用。 */
+function isAdminAssigned_(software, group) {
+  return software === WORKSPACE_ACCOUNT_SOFTWARE && group === ROLE.OFFICE;
 }
 
 /** 副本收件人：有填學校帳號、格式正確、且與主要帳號不同時才加。 */
@@ -605,7 +605,8 @@ function appendNote_(note, text) {
  * - 已發放：維持不動，佔用名額。
  * - 取消：維持不動，不佔名額。
  * - 其餘依時間排序：名額內為正取，額滿後為備取。
- * - 「每組限一位」的軟體：同組已有人則為備取；行政 (管理者分配) 不限一位、只看名額；其他身分為不符資格。
+ * - 「每組限一位」的軟體：非 LIMITED_GROUPS 的身分為不符資格；同組已有人則為備取。
+ *   例外：行政的 Google AI Pro 由管理者分配，只看名額。
  * @returns {{status: string, rank: (number|string)}[]} 與 rows 同順序
  */
 function rankRegistrations_(rows, softwareList) {
@@ -643,11 +644,12 @@ function rankRegistrations_(rows, softwareList) {
     let waitRank = 0;
     pending.forEach(function (i) {
       const group = rows[i].group;
-      if (sw.limited && !isLimitedEligible_(group)) {
+      const assigned = isAdminAssigned_(name, group);
+      if (sw.limited && !assigned && LIMITED_GROUPS.indexOf(group) < 0) {
         result[i] = { status: STATUS.INELIGIBLE, rank: '' };
         return;
       }
-      const groupFree = !sw.limited || group === ROLE.OFFICE || !takenGroups[group];
+      const groupFree = !sw.limited || assigned || !takenGroups[group];
       if (groupFree && used < sw.quota) {
         used++;
         takenGroups[group] = true;

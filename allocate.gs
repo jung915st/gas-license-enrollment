@@ -296,12 +296,12 @@ function planIssue_(rows, softwareList, serials) {
       skipped.push({ row: row, reason: '超過可用授權數 ' + sw.quota });
       return;
     }
-    if (sw.limited) {
-      if (!isLimitedEligible_(row.group)) {
+    if (sw.limited && !isAdminAssigned_(sw.name, row.group)) {
+      if (LIMITED_GROUPS.indexOf(row.group) < 0) {
         skipped.push({ row: row, reason: '身分不符（限' + LIMIT_PER_GROUP_TEXT + '）' });
         return;
       }
-      if (row.group !== ROLE.OFFICE && takenGroups[sw.name] && takenGroups[sw.name][row.group]) {
+      if (takenGroups[sw.name] && takenGroups[sw.name][row.group]) {
         skipped.push({ row: row, reason: row.group + '已有一位取得授權' });
         return;
       }
