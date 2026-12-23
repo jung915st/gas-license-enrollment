@@ -1,5 +1,5 @@
 // 教學軟體授權登記與分配系統
-// 版本 v3.6
+// 版本 v3.9
 // 更新：表單送出改為「登記」，依登記先後排定正取／備取，不再自動發放序號。
 //       管理者在「申請登記」分頁勾選核准後，再由 allocate.gs 從「序號列表」發放並寄信通知。
 // v3.1：改用 setupForm() 建立的新表單 (舊表單的回應一律忽略，避免重複紀錄)；
@@ -19,6 +19,9 @@
 // v3.6：取消 v3.4 的「以最後一次為準」：同一帳號可以分次填表申請不同的軟體 (每次 TeacherSay＋另一項)，
 //       再次送出只會新增，不會取消先前的登記；同一項軟體重複填寫只算一次。也不再加註「每人限一項」的提醒。
 //       要取消已登記的軟體由管理者處理 (狀態改為「取消」)。平板借用維持一人一筆、以最後一次為準。
+// v3.9：行政可由管理者登記 Google AI Pro (「申請登記」職務欄為「行政」)：不受「各學年、科任各一位」限制，
+//       照登記先後排正取／備取、佔用可用授權數，可走確認信與發放流程。表單仍不開放行政自行申請。
+//       補登沒有新增時，訊息說明有幾筆早已登記。
 //
 // 檔案分工：
 //   code.gs             設定、表單送出登記、正取／備取排序、統計
@@ -75,7 +78,7 @@ const ROLE = { GRADE: '學年', SUBJECT: '科任', OFFICE: '行政' };
 const GRADE_CHOICES = ['一年級', '二年級', '三年級', '四年級', '五年級', '六年級'];
 const OFFICE_CHOICES = ['教務處', '學務處', '總務處', '輔導室', '幼兒園'];
 
-// 「每組限一位」軟體可申請的組別：各學年＋科任 (行政不可申請)
+// 「每組限一位」軟體可申請的組別：各學年＋科任 (行政的 Google AI Pro 由管理者分配，見 isAdminAssigned_)
 const LIMITED_GROUPS = GRADE_CHOICES.concat([ROLE.SUBJECT]);
 
 // 以學校帳號開通的軟體：表單上獨立成「是／否」題，通知信會寫明開通在學校帳號
@@ -541,6 +544,11 @@ function groupOf_(identity) {
   return base;
 }
 
+/** 由管理者分配的登記：行政的 Google AI Pro。不受每組限一位限制，但佔用名額。其他限制型軟體不適用。 */
+function isAdminAssigned_(software, group) {
+  return software === WORKSPACE_ACCOUNT_SOFTWARE && group === ROLE.OFFICE;
+}
+
 /** 副本收件人：有填學校帳號、格式正確、且與主要帳號不同時才加。 */
 function ccFor_(email, workspace) {
   if (!isEmail_(workspace)) return '';
@@ -598,6 +606,7 @@ function appendNote_(note, text) {
  * - 取消：維持不動，不佔名額。
  * - 其餘依時間排序：名額內為正取，額滿後為備取。
  * - 「每組限一位」的軟體：非 LIMITED_GROUPS 的身分為不符資格；同組已有人則為備取。
+ *   例外：行政的 Google AI Pro 由管理者分配，只看名額。
  * @returns {{status: string, rank: (number|string)}[]} 與 rows 同順序
  */
 function rankRegistrations_(rows, softwareList) {
@@ -635,11 +644,12 @@ function rankRegistrations_(rows, softwareList) {
     let waitRank = 0;
     pending.forEach(function (i) {
       const group = rows[i].group;
-      if (sw.limited && LIMITED_GROUPS.indexOf(group) < 0) {
+      const assigned = isAdminAssigned_(name, group);
+      if (sw.limited && !assigned && LIMITED_GROUPS.indexOf(group) < 0) {
         result[i] = { status: STATUS.INELIGIBLE, rank: '' };
         return;
       }
-      const groupFree = !sw.limited || !takenGroups[group];
+      const groupFree = !sw.limited || assigned || !takenGroups[group];
       if (groupFree && used < sw.quota) {
         used++;
         takenGroups[group] = true;

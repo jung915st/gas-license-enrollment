@@ -142,7 +142,8 @@ function menuBackfill() {
   }
   recalcAll_(ss);
   notify_('補登完成，新增 ' + result.added + ' 筆登記' +
-    (result.canceled ? '；平板借用重新填寫取代 ' + result.canceled + ' 筆舊的平板借用登記' : '') + '。');
+    (result.canceled ? '；平板借用重新填寫取代 ' + result.canceled + ' 筆舊的平板借用登記' : '') + '。' +
+    (result.existing ? '\n另有 ' + result.existing + ' 筆先前已登記（含已取消），維持原狀；正取／備取請看「' + REG_SHEET_NAME + '」的狀態欄。' : ''));
 }
 
 /**
@@ -295,7 +296,7 @@ function planIssue_(rows, softwareList, serials) {
       skipped.push({ row: row, reason: '超過可用授權數 ' + sw.quota });
       return;
     }
-    if (sw.limited) {
+    if (sw.limited && !isAdminAssigned_(sw.name, row.group)) {
       if (LIMITED_GROUPS.indexOf(row.group) < 0) {
         skipped.push({ row: row, reason: '身分不符（限' + LIMIT_PER_GROUP_TEXT + '）' });
         return;
@@ -478,14 +479,14 @@ function syncAccountSheet_(ss, row) {
  * 只讀 setupForm() 所建立表單的回應分頁，舊表單的回應不會被匯入。
  * 同一帳號＋軟體不會重複登記，可重複執行；不寄送回條。
  * 依時間順序重跑每一筆回應 (平板借用以最後一次為準)，結果相同，可重複執行。
- * @returns {{added: number, canceled: number}} 新增的登記筆數、因重新填寫而取消的舊登記筆數
+ * @returns {{added: number, canceled: number, existing: number}} 新增的登記筆數、因重新填寫而取消的舊登記筆數、早已登記而略過的筆數
  */
 function backfillFromResponses_(ss) {
   const responseSheet = getResponseSheet_(ss);
   if (!responseSheet) {
     throw new Error('找不到授權申請表單的回應分頁，請先執行選單「初次設定 → 2. 建立新申請表單（已建立則更新）」。');
   }
-  if (responseSheet.getLastRow() < 2) return { added: 0, canceled: 0 };
+  if (responseSheet.getLastRow() < 2) return { added: 0, canceled: 0, existing: 0 };
 
   const softwareList = getSoftwareList_(ss);
   const carts = getTabletCarts_(ss);
@@ -493,6 +494,7 @@ function backfillFromResponses_(ss) {
   const headers = values[0];
   let added = 0;
   let canceled = 0;
+  let existing = 0;
 
   for (let r = 1; r < values.length; r++) {
     const time = values[r][0];
@@ -512,8 +514,9 @@ function backfillFromResponses_(ss) {
     const result = processSubmission_(ss, sub, softwareList);
     added += result.added.length;
     canceled += result.canceled.length;
+    existing += result.duplicates.length;
   }
-  return { added: added, canceled: canceled };
+  return { added: added, canceled: canceled, existing: existing };
 }
 
 // =====================================================================

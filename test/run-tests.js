@@ -584,12 +584,12 @@ ok('upgrade a v3.1 form in place: same form and tab, new questions slotted in, o
   assert.deepStrictEqual(rows.map((r) => r[4]), ['Kahoot 教師版', AI]);
   assert.strictEqual(rows[1][10], '', 'a v3.1 response with two programs registers both, without a warning');
   submitTo(S.E, tab, answersOf({ name: '新', email: 'n@gmail.com', role: '行政', detail: '幼兒園' }, 'Wordwall 專業版'), t(1));
-  // a v3.1 response from 行政 that ticked AI Pro in the old checkbox is still refused
+  // a v3.1 response from 行政 that ticked AI Pro in the old checkbox takes a seat (v3.9: 行政 may hold AI Pro)
   submitTo(S.E, tab, { [Q.name]: '舊行政', [Q.email]: 'o@gmail.com', [Q.role]: '行政', [Q.office]: '教務處',
     [Q.software]: AI, [Q.workspace]: 'o' + SCHOOL }, t(2));
   rows = regRows(S.E);
   assert.deepStrictEqual(rows.slice(2).map((r) => [r[3], r[4], r[5]]),
-    [['行政／幼兒園', 'Wordwall 專業版', '正取'], ['行政／幼兒園', TS, '正取'], ['行政／教務處', AI, '不符資格']],
+    [['行政／幼兒園', 'Wordwall 專業版', '正取'], ['行政／幼兒園', TS, '正取'], ['行政／教務處', AI, '正取']],
     'order follows 軟體清單, where the upgrade appended TeacherSay at the bottom');
 });
 
@@ -1279,6 +1279,34 @@ ok('a blank reply issues the licenses and mails the activation text; a change re
   assert.strictEqual(rowOf(regRows(E), 't2@gmail.com', 'Kahoot 教師版')[5], '已發放');
   assert.strictEqual(confirmOf(E, 't2@gmail.com')[0][7], '已確認');
   assert.strictEqual(confirmOf(E, 't2@gmail.com')[0][9], '（管理者手動確認）');
+});
+
+ok('行政 entered by the admin for AI Pro: several at once, seats still count, confirmation email and issue work', () => {
+  const S = readyEnv();
+  const { E, send } = S;
+  const sub = (i) => ({ name: '科任' + i, email: 's' + i + SCHOOL, role: '科任', detail: '自然', workspace: 's' + i + SCHOOL });
+  [1, 2, 3, 4].forEach((i) => send(i, sub(i), AI));
+  const reg = E.ss.getSheetByName('申請登記');
+  const ai = () => regRows(E).filter((r) => r[4] === AI).map((r) => r[5]);
+  assert.deepStrictEqual(ai(), ['正取', '備取', '備取', '備取'], 'one 科任 only');
+  // the responses are already registered, so 補登 adds nothing and says why
+  E.call('menuBackfill()');
+  const msg = E.alerts[E.alerts.length - 1];
+  assert.ok(msg.includes('新增 0 筆') && msg.includes('另有 8 筆先前已登記'), msg);
+  // the admin corrects 職務 to 行政 on three of them; 3 seats in total, so the last one waits
+  regRows(E).forEach((r, i) => { if (/^s[234]@/.test(r[2])) reg.set(i + 2, 4, '行政'); });
+  const sw = E.ss.getSheetByName('軟體清單');
+  for (let r = 2; r <= sw.getLastRow(); r++) if (sw.get(r, 1) === AI) sw.set(r, 2, 3);
+  E.call('menuRerank()');
+  assert.deepStrictEqual(ai(), ['正取', '正取', '正取', '備取']);
+  E.env.__prompt = { button: 'OK', text: 's2' + SCHOOL };
+  E.call('menuSendConfirmations()');
+  const mail = E.mails[E.mails.length - 1];
+  assert.ok(mail.subject.includes(CONFIRM_MAIL) && mail.to === 's2' + SCHOOL && mail.htmlBody.includes(AI));
+  S.E.receive({ from: 's2' + SCHOOL, subject: 'Re: ' + mail.subject, body: '' });
+  E.call('checkConfirmReplies()');
+  assert.strictEqual(rowOf(regRows(E), 's2' + SCHOOL, AI)[5], '已發放');
+  assert.deepStrictEqual(ai(), ['正取', '已發放', '正取', '備取'], 'an issued 行政 seat still counts');
 });
 
 ok('a confirmed program that can no longer be issued is left for the admin, not lost', () => {
